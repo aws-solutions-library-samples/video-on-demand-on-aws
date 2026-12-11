@@ -22,12 +22,19 @@
 
 /** Every discovery key, by the stack that publishes it. */
 export const SsmKey = {
-  // Published by the core stack (always).
+  // Published by the core stack (always; OrchestratorStateMachineArn only at level 2+).
   DynamoDBTable: 'DynamoDBTable',
   SourceBucket: 'SourceBucket',
   DestinationBucket: 'DestinationBucket',
   CloudFrontDomainName: 'CloudFrontDomainName',
   OrchestratorStateMachineArn: 'OrchestratorStateMachineArn',
+  // Published by the core stack at every level: the state machine an upload starts (level 1 transcode,
+  // level 2+ Orchestrator). Mode-neutral entry point for smoke tests and read-only consumers.
+  WorkflowStateMachineArn: 'WorkflowStateMachineArn',
+  // Published by the core stack at every level (v7.3.0+): `full` | `foundation`, and the JSON
+  // capabilities (`capabilitiesJson` in levels.ts) the Operator CMS adapts its UI to.
+  DeploymentMode: 'DeploymentMode',
+  Capabilities: 'Capabilities',
   // Published by the core stack only when packagingProfile=ON.
   IntermediateBucket: 'IntermediateBucket',
   // Published by the SSAI (MediaTailor) module stack.

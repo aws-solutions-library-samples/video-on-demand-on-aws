@@ -5,7 +5,7 @@
     "lib": [
       "es2018"
     ],
-    "declaration": true,
+    "noEmit": true,
     "strict": true,
     "noImplicitAny": true,
     "strictNullChecks": true,

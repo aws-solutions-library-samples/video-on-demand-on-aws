@@ -1,8 +1,9 @@
 /*
  * Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved. Apache-2.0.
  *
- * Amplify config sourced from build-time env (VITE_*). Produced by the backend CDK stacks and
- * written into .env by scripts/deploy-all.sh (or copy from the AuthStack outputs for local dev).
+ * Amplify config sourced from build-time env (VITE_*). Produced by the `<vodStackName>-cms` stack outputs
+ * (UserPoolId, UserPoolClientId, IdentityPoolId, CognitoRegion, ApiUrl) and written into .env by
+ * scripts/deploy-all.sh (or copy them from those outputs for local dev).
  * Never hardcode pool ids here — keep this generic so one build works against any environment.
  */
 const region = import.meta.env.VITE_COGNITO_REGION ?? 'us-east-1';

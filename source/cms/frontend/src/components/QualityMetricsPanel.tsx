@@ -5,16 +5,17 @@
  * (list-only server-side — see index.mjs's getQualityMetricsManifest), then fetches each file directly
  * from the browser (same cross-origin-open pattern AbrLadder.tsx uses for the HLS manifest). `format:
  * "json"` files (rescued packaging-mode data) parse with a plain `res.json()`; `format: "csv"`
- * files (native GA-mode data) go through `parseQualityMetricsCsv`. Charts the full, un-downsampled
+ * files (native data, packaging OFF) go through `parseQualityMetricsCsv`. Charts the full, un-downsampled
  * series either way. Lazily loaded: nothing is fetched until the section is expanded.
  *
- * Aggregated by METRIC (not rendition): one chart per metric type (VMAF/QVBR/SHOT_CHANGE) with every
+ * Aggregated by METRIC (not rendition): one chart per metric type (VMAF/QVBR) with every
  * rendition plotted as its own series on that same chart, so quality can be compared across renditions
  * at a glance.
  */
 import { lazy, Suspense, useState } from 'react';
 import { Box, ExpandableSection, SpaceBetween, Spinner, StatusIndicator, Table } from '@cloudscape-design/components';
 import { fetchQualityMetricsManifest } from '../lib/api';
+import LazyErrorBoundary from './LazyErrorBoundary';
 
 // Code-split ECharts: it only loads once this panel is expanded, keeping it out of the initial bundle.
 const MetricLineChart = lazy(() => import('./MetricLineChart'));
@@ -31,7 +32,7 @@ interface MetricGroup {
 
 // Preferred display order for the metric sections; VMAF is the headline quality metric, so it leads.
 // Anything not listed sorts after these, in first-seen order.
-const METRIC_ORDER = ['VMAF', 'QVBR', 'SHOT_CHANGE'];
+const METRIC_ORDER = ['VMAF', 'QVBR'];
 const metricRank = (metric: string) => {
   const i = METRIC_ORDER.indexOf(metric.toUpperCase());
   return i === -1 ? METRIC_ORDER.length : i;
@@ -107,15 +108,17 @@ export default function QualityMetricsPanel({ guid }: { guid: string }) {
                   { id: 'max', header: 'Max', cell: (r) => r.max ?? '-' },
                 ]}
               />
-              <Suspense fallback={<Spinner />}>
-                <MetricLineChart
-                  metric={g.metric}
-                  series={g.renditions.map((r) => ({
-                    title: r.rendition,
-                    data: r.series.map((p) => ({ x: p.frame, y: p.value })),
-                  }))}
-                />
-              </Suspense>
+              <LazyErrorBoundary what="the quality-metrics chart">
+                <Suspense fallback={<Spinner />}>
+                  <MetricLineChart
+                    metric={g.metric}
+                    series={g.renditions.map((r) => ({
+                      title: r.rendition,
+                      data: r.series.map((p) => ({ x: p.frame, y: p.value })),
+                    }))}
+                  />
+                </Suspense>
+              </LazyErrorBoundary>
             </SpaceBetween>
           ))}
         </SpaceBetween>

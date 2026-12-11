@@ -12,14 +12,14 @@
  *********************************************************************************************************************/
 
 /**
- * StorageConstruct — the persistent-storage layer of the VOD v7.0.0 stack.
+ * StorageConstruct — the persistent-storage layer of the VOD core stack.
  *
  * Creates the three S3 buckets and the DynamoDB job-tracking table, and exposes the
  * least-privilege grant helpers the workflow / MediaConvert roles consume. This is the leaf of
  * the dependency graph (`Storage -> Notifications -> Delivery -> MediaConvert -> Workflow`), so
  * it depends on nothing but the validated {@link VodContext}.
  *
- * Blueprint:
+ * Resources:
  *   - Source bucket: `eventBridgeEnabled` (feeds the S3 -> EventBridge -> Ingest rule), versioned,
  *     `enforceSSL`, S3-managed SSE, block-all public access, RETAIN, and two tag-filtered archive
  *     lifecycle rules (tag key = the stack name, matching the Publish `Tag Source` ASL state;
@@ -32,7 +32,7 @@
  *     standard (legacy) logging in the Delivery construct writes here via ACLs. Server-access-log
  *     target for the source + destination buckets, so it cannot log to itself (S1 suppressed).
  *   - DynamoDB table: PK `guid`, PAY_PER_REQUEST, point-in-time recovery, RETAIN, plus the
- *     {@link SRC_BUCKET_START_TIME_INDEX} GSI carried from v6.
+ *     `ITEM_LIST_INDEX` GSI (from @vod/contract) the Operator CMS lists assets with.
  */
 
 import { Construct } from 'constructs';
@@ -42,11 +42,8 @@ import * as dynamodb from 'aws-cdk-lib/aws-dynamodb';
 import * as iam from 'aws-cdk-lib/aws-iam';
 import { NagSuppressions } from 'cdk-nag';
 
-import {
-  IStorageConstruct,
-  StorageConstructProps,
-  SRC_BUCKET_START_TIME_INDEX,
-} from './interfaces';
+import { ITEM_LIST_INDEX } from '@vod/contract';
+import { IStorageConstruct, StorageConstructProps } from './interfaces';
 import { extensionsWith } from '../extensions';
 
 export class StorageConstruct extends Construct implements IStorageConstruct {
@@ -54,7 +51,7 @@ export class StorageConstruct extends Construct implements IStorageConstruct {
   public readonly destinationBucket: s3.Bucket;
   public readonly logsBucket: s3.Bucket;
   public readonly table: dynamodb.Table;
-  /** Non-origin mezzanine bucket for the packaging overlay; only created when ON. */
+  /** Non-origin mezzanine bucket for the packaging feature flag; only created when ON. */
   public readonly intermediateBucket?: s3.Bucket;
 
   constructor(scope: Construct, id: string, props: StorageConstructProps) {
@@ -96,7 +93,7 @@ export class StorageConstruct extends Construct implements IStorageConstruct {
      * `Tag Source` ASL state writes) and transition the source object to the selected archive class.
      */
     // Optional CORS for browser uploads (CMS self-service upload). Default OFF (undefined) keeps the
-    // source bucket byte-identical to the GA template; setting `uploadCorsOrigins` to the console
+    // source bucket byte-identical to the default template; setting `uploadCorsOrigins` to the console
     // origin(s) allows Amplify Storage direct PUT/multipart uploads. '*' (any origin) is accepted as the
     // simple starting point; uploads still need the caller's own Cognito credentials and prefix, so narrow
     // it to the CMS origin for production.
@@ -204,9 +201,9 @@ export class StorageConstruct extends Construct implements IStorageConstruct {
     });
 
     /**
-     * Job-tracking table. Named for the stack (carried from v6; also the `workflowName` written by
+     * Job-tracking table. Named for the stack (also the `workflowName` written by
      * the ASL). PK `guid`; PAY_PER_REQUEST; point-in-time recovery (satisfies AwsSolutions-DDB3);
-     * RETAIN. The GSI matches the query pattern (`srcBucket` + `startTime`) carried from v6.
+     * RETAIN. The GSI matches the query pattern (`srcBucket` + `startTime`).
      */
     this.table = new dynamodb.Table(this, 'Table', {
       tableName: cdk.Aws.STACK_NAME,
@@ -216,13 +213,13 @@ export class StorageConstruct extends Construct implements IStorageConstruct {
       removalPolicy: cdk.RemovalPolicy.RETAIN,
     });
     this.table.addGlobalSecondaryIndex({
-      indexName: SRC_BUCKET_START_TIME_INDEX,
+      indexName: ITEM_LIST_INDEX,
       partitionKey: { name: 'srcBucket', type: dynamodb.AttributeType.STRING },
       sortKey: { name: 'startTime', type: dynamodb.AttributeType.STRING },
     });
 
     /**
-     * Intermediate mezzanine bucket for the two-job packaging overlay (only when ON). Job1's
+     * Intermediate mezzanine bucket for the two-job packaging feature flag (only when ON). Job1's
      * TS-HLS ABR ladder lands here (clear, full-resolution) and job2 (REMUX_ALL) re-ingests it. It is
      * a **dedicated non-origin** bucket - NOT the CloudFront-origin destination bucket - so the clear
      * renditions are never reachable via the CDN. Same block-public/enforceSSL/SSE/RETAIN hardening as
@@ -282,7 +279,7 @@ export class StorageConstruct extends Construct implements IStorageConstruct {
 
   /**
    * Grant `s3:PutObject` on the destination bucket objects. Consumed by the MediaConvert service
-   * role to write the CMAF output. Least-privilege replacement for v6's broad S3 policy.
+   * role to write the CMAF output. Scoped to the destination bucket objects only.
    */
   public grantDestinationWrite(grantee: iam.IGrantable): iam.Grant {
     return iam.Grant.addToPrincipal({
@@ -307,7 +304,7 @@ export class StorageConstruct extends Construct implements IStorageConstruct {
 
   /**
    * Grant `s3:PutObject` on the intermediate bucket objects. Consumed by the MediaConvert service
-   * role for the packaging-overlay job1 (TS-HLS ladder). Only valid when `packagingProfile=ON`.
+   * role for the packaging feature flag job1 (TS-HLS ladder). Only valid when `packagingProfile=ON`.
    */
   public grantIntermediateWrite(grantee: iam.IGrantable): iam.Grant {
     if (!this.intermediateBucket) {
@@ -322,8 +319,8 @@ export class StorageConstruct extends Construct implements IStorageConstruct {
 
   /**
    * Grant read (`s3:GetObject`/`s3:GetObjectVersion` + `s3:ListBucket`) on the intermediate bucket.
-   * Consumed by the MediaConvert service role for the packaging-overlay job2 (REMUX_ALL) reading the
-   * job1 HLS master + variants + segments. Only valid when `packagingProfile=ON`.
+   * Consumed by the MediaConvert service role for the packaging feature flag job2 (REMUX_ALL) reading the
+   * job1 HLS multivariant playlist + variants + segments. Only valid when `packagingProfile=ON`.
    */
   public grantIntermediateRead(grantee: iam.IGrantable): iam.Grant {
     if (!this.intermediateBucket) {

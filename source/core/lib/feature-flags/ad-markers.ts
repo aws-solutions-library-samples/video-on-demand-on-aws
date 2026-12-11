@@ -12,7 +12,7 @@
  *********************************************************************************************************************/
 
 /**
- * SCTE-35 ad-markers overlay (`adMarkersProfile=ON`): the ESAM job-settings splice, the JSONata runtime
+ * SCTE-35 ad-markers feature flag (`adMarkersProfile=ON`): the ESAM job-settings splice, the JSONata runtime
  * flag expression, and the Orchestrator `Read ESAM Sidecar` states.
  */
 
@@ -100,19 +100,19 @@ export function injectEsamSidecarStates(states: JsonObject): void {
   const recordStarted = states['Record Started'] as JsonObject | undefined;
   const recordStartedItem = ((recordStarted?.Parameters as JsonObject | undefined)?.Item) as JsonObject | undefined;
   if (!recordStartedItem) {
-    throw new Error("Orchestrator ASL 'Record Started' is missing Parameters.Item for the ad-markers overlay.");
+    throw new Error("Orchestrator ASL 'Record Started' is missing Parameters.Item for the ad-markers feature flag.");
   }
   const recordStartedAdMarkers = cloneState(recordStarted as JsonObject);
   ((recordStartedAdMarkers.Parameters as JsonObject).Item as JsonObject).adMarkersEsamXml = {
     'S.$': ESAM_SCC_XML_REF,
   };
   recordStartedAdMarkers.Comment =
-    'Record Started variant for the ad-markers overlay: same as Record Started, plus it persists the raw ESAM SCC XML (adMarkersEsamXml) so the operator console can list the authored ad breaks per asset. Reached only when a sidecar was found.';
+    'Record Started variant for the ad-markers feature flag: same as Record Started, plus it persists the raw ESAM SCC XML (adMarkersEsamXml) so the operator console can list the authored ad breaks per asset. Reached only when a sidecar was found.';
   states['Record Started (Ad Markers)'] = recordStartedAdMarkers;
   states['Read ESAM Sidecar'] = {
     Type: 'Task',
     Comment:
-      'Ad-markers overlay: read the per-asset ESAM SCC XML sidecar (<source>.esam.xml) that accompanies the source media, stashing the XML body + an esamEnabled flag under $.config.esam (threaded to Process via the config object). A missing sidecar (NoSuchKey) is a graceful skip to Record Started so the asset encodes normally with no markers; any other S3 error routes to Set Ingest Error. NOTE: the exact S3 SDK error names are a live-verification item.',
+      'Ad-markers feature flag: read the per-asset ESAM SCC XML sidecar (<source>.esam.xml) that accompanies the source media, stashing the XML body + an esamEnabled flag under $.config.esam (threaded to Process via the config object). A missing sidecar (NoSuchKey) is a graceful skip to Record Started so the asset encodes normally with no markers; any other S3 error routes to Set Ingest Error.',
     Resource: 'arn:aws:states:::aws-sdk:s3:getObject',
     Parameters: {
       'Bucket.$': '$.srcBucket',

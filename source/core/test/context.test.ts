@@ -189,6 +189,16 @@ describe('parseVodContext — optional edge inputs', () => {
     ).toThrow(/'destinationRetentionDays' must be a positive integer/);
   });
 
+  test('accepts a 3-67 char stackName and rejects names DynamoDB / Step Functions cannot take', () => {
+    expect(parseVodContext(reader({ email: 'ops@example.com', stackName: 'Vod' })).stackName).toBe('Vod');
+    expect(parseVodContext(reader({ email: 'ops@example.com', stackName: 'V'.repeat(67) })).stackName).toHaveLength(67);
+    for (const bad of ['vo', 'V'.repeat(68), '1vod', 'vod_stack']) {
+      expect(() => parseVodContext(reader({ email: 'ops@example.com', stackName: bad }))).toThrow(
+        /'stackName' must be 3-67 letters/,
+      );
+    }
+  });
+
   test('leaves optional edge inputs undefined when omitted', () => {
     const ctx = parseVodContext(reader({ email: 'ops@example.com' }));
     expect(ctx.geoRestriction).toBeUndefined();
@@ -198,7 +208,7 @@ describe('parseVodContext — optional edge inputs', () => {
   });
 });
 
-describe('parseVodContext — packaging overlay (packagingProfile)', () => {
+describe('parseVodContext — packaging feature flag (packagingProfile)', () => {
   test('defaults packagingProfile to OFF', () => {
     const ctx = parseVodContext(reader({ email: 'ops@example.com' }));
     expect(ctx.packagingProfile).toBe('OFF');
@@ -290,5 +300,55 @@ describe('parseVodContext — custom domain (domainName + certificateArn)', () =
   test('reads DOMAIN_NAME / CERTIFICATE_ARN from .env', () => {
     expect(contextKeyToEnvVar('domainName')).toBe('DOMAIN_NAME');
     expect(contextKeyToEnvVar('certificateArn')).toBe('CERTIFICATE_ARN');
+  });
+});
+
+describe('parseVodContext — deploymentMode (feature levels)', () => {
+  const base = { email: 'ops@example.com' };
+
+  test('defaults to full (level 2) with thumbnails ON', () => {
+    const ctx = parseVodContext(reader(base));
+    expect(ctx.deploymentMode).toBe('full');
+    expect(ctx.thumbnailsProfile).toBe('ON');
+  });
+
+  test('foundation (level 1) defaults thumbnails OFF', () => {
+    const ctx = parseVodContext(reader({ ...base, deploymentMode: 'foundation' }));
+    expect(ctx.deploymentMode).toBe('foundation');
+    expect(ctx.thumbnailsProfile).toBe('OFF');
+  });
+
+  test('foundation keeps shared settings', () => {
+    const ctx = parseVodContext(
+      reader({ ...base, deploymentMode: 'foundation', priceClass: 'PriceClass_100', geoRestriction: 'US,CA' }),
+    );
+    expect(ctx.priceClass).toBe('PriceClass_100');
+    expect(ctx.geoRestriction).toEqual(['US', 'CA']);
+  });
+
+  test.each([
+    ['captionsProfile', 'ON'],
+    ['packagingProfile', 'ON'],
+    ['adMarkersProfile', 'ON'],
+    ['perFrameMetrics', 'ON'],
+    ['thumbnailsProfile', 'ON'],
+    ['enableSqs', 'true'],
+    ['archiveSource', 'DEEP_ARCHIVE'],
+  ])('foundation rejects %s=%s with the fix', (key, value) => {
+    expect(() => parseVodContext(reader({ ...base, deploymentMode: 'foundation', [key]: value }))).toThrow(
+      `set DEPLOYMENT_MODE=full to enable ${key}`,
+    );
+  });
+
+  test('foundation accepts level 2+ settings left at their defaults', () => {
+    expect(() =>
+      parseVodContext(
+        reader({ ...base, deploymentMode: 'foundation', packagingProfile: 'OFF', enableSqs: 'false', archiveSource: 'NONE' }),
+      ),
+    ).not.toThrow();
+  });
+
+  test('rejects an unknown mode', () => {
+    expect(() => parseVodContext(reader({ ...base, deploymentMode: 'lite' }))).toThrow(/'deploymentMode' must be one of/);
   });
 });

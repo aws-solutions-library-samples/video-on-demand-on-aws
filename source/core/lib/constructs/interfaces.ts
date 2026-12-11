@@ -12,7 +12,7 @@
  *********************************************************************************************************************/
 
 /**
- * Construct contract for the VOD v7.0.0 stack.
+ * Construct contract for the VOD core stack.
  *
  * This file is the single source of truth for the five constructs the stack is decomposed into.
  * Each construct implementer codes
@@ -37,18 +37,14 @@ import * as iam from 'aws-cdk-lib/aws-iam';
 import * as sfn from 'aws-cdk-lib/aws-stepfunctions';
 
 import { VodContext } from '../context';
-import { JobTier, JsonObject } from '../asl';
 import type { WorkflowExtensionResult } from '../extensions';
 
 /* ------------------------------------------------------------------------------------------------
  * StorageConstruct — 3 buckets + DynamoDB table (+ least-privilege grant helpers).
- * Blueprint: source bucket (EventBridge-enabled, versioned, enforceSSL, RETAIN + 2 tag-filtered
+ * Source bucket (EventBridge-enabled, versioned, enforceSSL, RETAIN + 2 tag-filtered
  * archive lifecycle rules), destination bucket (optional expiry), logs bucket, DynamoDB table
  * (PK `guid`, PAY_PER_REQUEST, PITR, RETAIN) + GSI `srcBucket-startTime-index`.
  * ---------------------------------------------------------------------------------------------- */
-
-/** GSI name carried from v6 and asserted by the test plan. */
-export const SRC_BUCKET_START_TIME_INDEX = 'srcBucket-startTime-index';
 
 export interface StorageConstructProps {
   /** Validated deploy-time context. Storage reads `destinationRetentionDays`. */
@@ -62,10 +58,10 @@ export interface IStorageConstruct {
   readonly destinationBucket: s3.Bucket;
   /** Server-access-log bucket for the source + destination buckets. */
   readonly logsBucket: s3.Bucket;
-  /** Job-tracking table. PK `guid`; GSI {@link SRC_BUCKET_START_TIME_INDEX}. -> `${DYNAMODB_TABLE}`. */
+  /** Job-tracking table. PK `guid`; GSI `ITEM_LIST_INDEX` (@vod/contract). -> `${DYNAMODB_TABLE}`. */
   readonly table: dynamodb.Table;
   /**
-   * Non-origin intermediate mezzanine bucket for the packaging overlay (job1's TS-HLS
+   * Non-origin intermediate mezzanine bucket for the packaging feature flag (job1's TS-HLS
    * ladder). Present ONLY when `context.packagingProfile === 'ON'` (undefined otherwise).
    * -> `${INTERMEDIATE_BUCKET}` (when ON).
    */
@@ -81,9 +77,9 @@ export interface IStorageConstruct {
   grantTablePut(grantee: iam.IGrantable): iam.Grant;
   /** Grant `dynamodb:UpdateItem` on the table. Process `Record Job` + Publish `Record Publish`. */
   grantTableUpdate(grantee: iam.IGrantable): iam.Grant;
-  /** Grant `s3:PutObject` on the intermediate bucket. Packaging-overlay job1 (ON only; throws if OFF). */
+  /** Grant `s3:PutObject` on the intermediate bucket. Packaging feature flag job1 (ON only; throws if OFF). */
   grantIntermediateWrite(grantee: iam.IGrantable): iam.Grant;
-  /** Grant read (GetObject/GetObjectVersion/ListBucket) on the intermediate bucket. Packaging-overlay job2 (ON only; throws if OFF). */
+  /** Grant read (GetObject/GetObjectVersion/ListBucket) on the intermediate bucket. Packaging feature flag job2 (ON only; throws if OFF). */
   grantIntermediateRead(grantee: iam.IGrantable): iam.Grant;
 }
 
@@ -102,8 +98,6 @@ export interface INotificationsConstruct {
   readonly topic: sns.Topic;
   /** Results queue (SQS-managed SSE) with a dead-letter queue. */
   readonly queue: sqs.Queue;
-  /** Convenience: `queue.queueArn`. */
-  readonly queueArn: string;
   /** Convenience: `queue.queueUrl`. -> `${SQS_QUEUE_URL}`. */
   readonly queueUrl: string;
 
@@ -116,6 +110,8 @@ export interface INotificationsConstruct {
    * so the state machines do not yet exist at Notifications construction time.
    */
   addWorkflowObservability(stateMachines: readonly sfn.IStateMachine[]): void;
+  /** Alarm (-> the topic) when the trigger rule's dead-letter queue has messages. */
+  addTriggerDlqAlarm(dlq: sqs.IQueue): void;
 }
 
 /* ------------------------------------------------------------------------------------------------
@@ -140,8 +136,7 @@ export interface IDeliveryConstruct {
 
 /* ------------------------------------------------------------------------------------------------
  * MediaConvertConstruct — MediaConvert service role (least-privilege S3), the account Default
- * on-demand queue ARN, the account endpoint, and the transformed per-tier job Settings objects.
- * Replaces the v6 deploy-time custom resource.
+ * on-demand queue ARN.
  * ---------------------------------------------------------------------------------------------- */
 
 export interface MediaConvertConstructProps {
@@ -149,7 +144,7 @@ export interface MediaConvertConstructProps {
   readonly storage: IStorageConstruct;
   /**
    * Validated deploy-time context. MediaConvert reads `packagingProfile` to grant the service role
-   * intermediate-bucket read/write for the two-job overlay, and runs the extensions' role hooks.
+   * intermediate-bucket read/write for the two-job feature flag, and runs the extensions' role hooks.
    */
   readonly context: VodContext;
 }
@@ -161,19 +156,6 @@ export interface IMediaConvertConstruct {
   readonly roleArn: string;
   /** Account Default on-demand queue ARN. -> `${MEDIACONVERT_QUEUE_ARN}`. */
   readonly queueArn: string;
-  /**
-   * MediaConvert account endpoint (region URL). Exposed for `${MEDIACONVERT_ENDPOINT}` only;
-   * the optimized `createJob.sync` integration resolves the endpoint automatically, so it is a
-   * documentation/substitution convenience and is not passed as a Task parameter.
-   */
-  readonly endpoint: string;
-  /**
-   * The three transformed per-tier MediaConvert `Settings` objects (from `asl.buildJobSettings`):
-   * runtime `${INPUT_URI}`/`${DESTINATION}` already rewritten to `.$` intrinsics. Exposed for
-   * introspection/tests and blueprint alignment; the Process ASL splice is produced by
-   * `asl.composeProcessAsl()`, which yields equivalent objects.
-   */
-  readonly jobSettings: Readonly<Record<JobTier, JsonObject>>;
 }
 
 /* ------------------------------------------------------------------------------------------------
@@ -194,7 +176,7 @@ export interface WorkflowConstructProps {
   readonly notifications: INotificationsConstruct;
   /** Delivery construct (distribution domain for the playback-URL substitution). */
   readonly delivery: IDeliveryConstruct;
-  /** MediaConvert construct (role ARN, queue ARN, endpoint; PassRole target). */
+  /** MediaConvert construct (role ARN, queue ARN; PassRole target). */
   readonly media: IMediaConvertConstruct;
 }
 

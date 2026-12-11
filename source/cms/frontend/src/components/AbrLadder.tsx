@@ -1,12 +1,12 @@
 /*
  * Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved. Apache-2.0.
  *
- * Adaptive bitrate ladder table for the asset detail page. Fetches the HLS master manifest (CORS-open
+ * Adaptive bitrate ladder table for the asset detail page. Fetches the HLS multivariant playlist (CORS-open
  * via CloudFront) and lists the delivered rungs: resolution, bitrate, codec, frame rate.
  */
 import { useEffect, useState } from 'react';
 import { BarChart, Box, SpaceBetween, Spinner, StatusIndicator, Table } from '@cloudscape-design/components';
-import { parseHlsMaster, formatBitrate, mergeActualBitrates, type LadderRung } from '../lib/abrLadder';
+import { parseHlsMultivariant, formatBitrate, mergeActualBitrates, type LadderRung } from '../lib/abrLadder';
 import { fetchAbrBitrates } from '../lib/api';
 
 /** Bits per second -> Mbps rounded to 3 dp (chart axis is in Mbps). */
@@ -31,7 +31,7 @@ export default function AbrLadder({ hlsUrl, guid }: { hlsUrl?: string | null; gu
         return res.text();
       })
       .then(async (text) => {
-        const parsed = parseHlsMaster(text);
+        const parsed = parseHlsMultivariant(text);
         // Best-effort overlay of measured video-only bitrates; a failure/empty leaves reported-only.
         let measured: { index: number; actualVideoBps: number }[] = [];
         if (guid) {

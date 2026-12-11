@@ -32,8 +32,10 @@ export interface CmsStackProps extends cdk.StackProps {
   readonly environment: string;
   /** VOD stack name whose `/<name>/…` SSM params + DynamoDB table this app reads. */
   readonly vodStackName: string;
-  /** MUST match the VOD stack's own packagingProfile. Gates the quality-metrics rescue Lambda (see bin/cms.ts). */
+  /** MUST match the VOD stack's own packagingProfile. With perFrameMetrics, gates the quality-metrics rescue Lambda (see bin/cms.ts). */
   readonly packagingProfile: 'OFF' | 'ON';
+  /** MUST match the VOD stack's own perFrameMetrics. Without metrics there is nothing to rescue (see bin/cms.ts). */
+  readonly perFrameMetrics: 'OFF' | 'ON';
   /**
    * Extensions to apply (see `./extensions.ts`). Default: every directory under `backend/extensions/`.
    */
@@ -41,12 +43,26 @@ export interface CmsStackProps extends cdk.StackProps {
 }
 
 /**
- * CmsStack — the operator web app (the "cms" module) as a SINGLE deployable stack (named
+ * Viewer-request CloudFront Function (cloudfront-js-2.0) on the SPA's S3 behavior: a path whose last segment
+ * has no file extension is a react-router client-side route, so serve /index.html. Exported for unit tests.
+ */
+export const SPA_REWRITE_CODE = `function handler(event) {
+  var request = event.request;
+  var last = request.uri.split('/').pop();
+  if (last.indexOf('.') === -1) {
+    request.uri = '/index.html';
+  }
+  return request;
+}`;
+
+/**
+ * CmsStack — the Operator CMS add-on as a SINGLE deployable stack (named
  * `<vodStackName>-cms`). It owns everything the companion app needs:
  *   - Cognito user pool + app client + identity pool + per-user upload role,
  *   - an authenticated read API (API Gateway REST + Cognito authorizer + one Lambda serving
  *     GET /config, /assets, /assets/{guid} — SSM + DynamoDB reads scoped to the VOD stack),
- *   - a private S3 site bucket + CloudFront (OAC) distribution serving the built SPA.
+ *   - a private S3 site bucket + CloudFront (OAC) distribution serving the built SPA at `/*` and the
+ *     REGIONAL API at `/api/*`, so the browser talks to one host (the CMS CloudFront domain).
  *
  * The frontend is built and `aws s3 sync`-ed to the site bucket by scripts/deploy-all.sh AFTER this
  * stack deploys (content is script-published, not a CDK BucketDeployment).
@@ -54,17 +70,18 @@ export interface CmsStackProps extends cdk.StackProps {
  * This is a reference COMPANION app (NOT the zero-Lambda core VOD stack); it carries its own
  * cdk-nag posture. The Amplify `<Authenticator>` uses embedded sign-in (not the Hosted UI), so there
  * is no OAuth callback-URL dependency on the CloudFront domain. The CloudFront/OAC/security-headers
- * posture mirrors the VOD `delivery.ts` construct, adapted for a SPA (default root object + 403/404 ->
- * /index.html rewrites for react-router client-side routing).
+ * posture mirrors the VOD `delivery.ts` construct, adapted for a SPA (default root object + a viewer-request
+ * CloudFront Function that serves /index.html for react-router client-side routes).
  */
 export class CmsStack extends cdk.Stack {
-  public readonly userPoolId: string;
-  public readonly distributionDomainName: string;
 
   constructor(scope: Construct, id: string, props: CmsStackProps) {
     super(scope, id, props);
 
-    const { appName, environment, vodStackName, packagingProfile } = props;
+    const { appName, environment, vodStackName, packagingProfile, perFrameMetrics } = props;
+    // Per-frame metrics on a packaging-mode asset land in the 1-day intermediate bucket; the rescue Lambda
+    // copies them out. It is needed only when both are on.
+    const rescueQualityMetrics = packagingProfile === 'ON' && perFrameMetrics === 'ON';
     // Activate each ENABLED extension (installed and named in the `vodExtensions` list, `.env` VOD_EXTENSIONS)
     // against this app's context; an extension parses and validates its own keys.
     const enabled = resolveExtensions(
@@ -76,7 +93,9 @@ export class CmsStack extends cdk.Stack {
       .filter((e): e is { id: string; hooks: NonNullable<typeof e.hooks> } => e.hooks !== undefined);
     const active = activeById.map((e) => e.hooks);
     const isProd = environment === 'prod';
-    const mfaRaw = (this.node.tryGetContext('cmsMfa') as string | undefined) ?? (isProd ? 'REQUIRED' : 'OFF');
+    // Cognito MFA (TOTP): `-c cmsMfa=OFF|OPTIONAL|REQUIRED` (.env CMS_MFA) in any environment; unset means
+    // REQUIRED in prod and OFF in dev. Changing it later updates the existing user pool in place.
+    const mfaRaw = String(this.node.tryGetContext('cmsMfa') ?? (isProd ? 'REQUIRED' : 'OFF')).trim().toUpperCase();
     if (!['OFF', 'OPTIONAL', 'REQUIRED'].includes(mfaRaw)) {
       throw new Error(`cmsMfa must be OFF, OPTIONAL or REQUIRED; received ${JSON.stringify(mfaRaw)}.`);
     }
@@ -100,7 +119,7 @@ export class CmsStack extends cdk.Stack {
         requireSymbols: true,
       },
       accountRecovery: cognito.AccountRecovery.EMAIL_ONLY,
-      // MFA (TOTP, set up in the sign-in flow): REQUIRED by default in prod, OFF in dev; `-c cmsMfa=OFF|OPTIONAL|REQUIRED`.
+      // MFA (TOTP, set up in the sign-in flow): see cmsMfa above.
       mfa: cmsMfa,
       ...(cmsMfa !== cognito.Mfa.OFF ? { mfaSecondFactor: { otp: true, sms: false } } : {}),
       removalPolicy,
@@ -119,7 +138,6 @@ export class CmsStack extends cdk.Stack {
       preventUserExistenceErrors: true,
     });
 
-    this.userPoolId = userPool.userPoolId;
 
     // Identity Pool + authenticated role — gives signed-in users short-lived AWS creds so Amplify
     // Storage can upload media directly to the VOD source bucket. Authenticated only.
@@ -154,7 +172,7 @@ export class CmsStack extends cdk.Stack {
     // their own prefix.
     const sourceBucketName = ssm.StringParameter.valueForStringParameter(this, ssmParameterName(vodStackName, SsmKey.SourceBucket));
     const sourceBucketArn = `arn:${cdk.Aws.PARTITION}:s3:::${sourceBucketName}`;
-    // the VOD stack's destination bucket. GA-mode quality-metrics CSVs already live here
+    // the VOD stack's destination bucket. Default (packaging OFF) quality-metrics CSVs already live here
     // (publicly fetchable via the VOD CloudFront distribution); the rescue Lambda below also writes
     // its distilled JSON here for packaging-mode assets. Always present (unlike IntermediateBucket).
     const destinationBucketName = ssm.StringParameter.valueForStringParameter(this, ssmParameterName(vodStackName, SsmKey.DestinationBucket));
@@ -162,10 +180,10 @@ export class CmsStack extends cdk.Stack {
     // the VOD stack's intermediate/mezzanine bucket - only exists (and only publishes this SSM
     // param) when packagingProfile=ON on the main stack. A CloudFormation cross-stack SSM reference
     // (`valueForStringParameter`) hard-fails synth/deploy if the parameter doesn't exist, so this read -
-    // and the whole rescue Lambda/rule below - is gated on the `packagingProfile` prop (bin/cms.ts),
-    // which MUST match the VOD stack's own value. Not auto-detected; deliberately explicit.
+    // and the whole rescue Lambda/rule below - is gated on the `packagingProfile` and `perFrameMetrics`
+    // props (bin/cms.ts), which MUST match the VOD stack's own values. Not auto-detected; deliberately explicit.
     const intermediateBucketName =
-      packagingProfile === 'ON' ? ssm.StringParameter.valueForStringParameter(this, ssmParameterName(vodStackName, SsmKey.IntermediateBucket)) : undefined;
+      rescueQualityMetrics ? ssm.StringParameter.valueForStringParameter(this, ssmParameterName(vodStackName, SsmKey.IntermediateBucket)) : undefined;
     const intermediateBucketArn = intermediateBucketName ? `arn:${cdk.Aws.PARTITION}:s3:::${intermediateBucketName}` : undefined;
     authenticatedRole.addToPolicy(
       new iam.PolicyStatement({
@@ -185,15 +203,22 @@ export class CmsStack extends cdk.Stack {
     const tableName = ssm.StringParameter.valueForStringParameter(this, ssmParameterName(vodStackName, SsmKey.DynamoDBTable));
     const tableArn = cdk.Stack.of(this).formatArn({ service: 'dynamodb', resource: 'table', resourceName: tableName });
 
-    // Orchestrator state-machine ARN (from the VOD stack's SSM discovery param) — the single target of
-    // the re-drive write path. Resolved at deploy so states:StartExecution is scoped to this ARN.
-    const orchestratorArn = ssm.StringParameter.valueForStringParameter(this, ssmParameterName(vodStackName, SsmKey.OrchestratorStateMachineArn));
+    // The workflow an upload starts, which the re-drive write path starts again: `<stack>-orchestrator` at
+    // level 2+ or `<stack>-transcode` at level 1. Both names are deterministic, so the grant covers either
+    // level without a deploy-time SSM read and a level change needs no CMS redeploy. The Lambda picks the
+    // live one from /<stack>/WorkflowStateMachineArn at runtime.
+    const workflowArns = ['orchestrator', 'transcode'].map((suffix) =>
+      cdk.Stack.of(this).formatArn({
+        service: 'states',
+        resource: 'stateMachine',
+        resourceName: `${vodStackName}-${suffix}`,
+        arnFormat: cdk.ArnFormat.COLON_RESOURCE_NAME,
+      }),
+    );
 
-    // CSP sources resolved at deploy: the API origin (lazy: the API is defined further down) and the core
-    // stack's media CDN (its /<vodStackName>/CloudFrontDomainName param).
+    // CSP sources resolved at deploy: the core stack's media CDN (its /<vodStackName>/CloudFrontDomainName
+    // param). The API needs no entry: it is served from this distribution at /api/*, so 'self' covers it.
     const mediaDomain = ssm.StringParameter.valueForStringParameter(this, ssmParameterName(vodStackName, SsmKey.CloudFrontDomainName));
-    let apiForCsp: apigateway.RestApi | undefined;
-    const apiOrigin = cdk.Lazy.string({ produce: () => `https://${apiForCsp!.restApiId}.execute-api.${this.region}.${this.urlSuffix}` });
     const regional = (svc: string) => `https://${svc}.${this.region}.amazonaws.com`;
     const extCsp = (key: 'connect' | 'media' | 'img') => active.flatMap((ext) => [...(ext.contentSecurityPolicy?.[key] ?? [])]);
     const contentSecurityPolicy = () =>
@@ -207,7 +232,6 @@ export class CmsStack extends cdk.Stack {
         [
           'connect-src',
           "'self'",
-          apiOrigin,
           regional('cognito-idp'),
           regional('cognito-identity'),
           `https://*.s3.${this.region}.amazonaws.com`,
@@ -249,18 +273,28 @@ export class CmsStack extends cdk.Stack {
 
     // Custom security-headers response policy (first-party SPA — no CORS-all-origins needed).
     const securityHeaders = new cloudfront.ResponseHeadersPolicy(this, 'SecurityHeaders', {
-      // No fixed name — CDK derives a unique one (avoids collision with any earlier cms/console stack).
+      // No fixed name — CDK derives a unique one per stack.
       securityHeadersBehavior: {
         strictTransportSecurity: { accessControlMaxAge: cdk.Duration.days(730), includeSubdomains: true, override: true },
         contentTypeOptions: { override: true },
         frameOptions: { frameOption: cloudfront.HeadersFrameOption.DENY, override: true },
         referrerPolicy: { referrerPolicy: cloudfront.HeadersReferrerPolicy.STRICT_ORIGIN_WHEN_CROSS_ORIGIN, override: true },
         xssProtection: { protection: true, modeBlock: true, override: true },
-        // CSP: the SPA's own origin plus exactly what it talks to (the API, Cognito, the upload bucket, the
+        // CSP: the SPA's own origin (which includes the API at /api/*) plus exactly what it talks to (Cognito, the upload bucket, the
         // media CDN, MediaTailor for an SSAI stream, and whatever enabled extensions add). Limits the blast
         // radius of any XSS, since Amplify keeps the Cognito tokens in localStorage.
         contentSecurityPolicy: { contentSecurityPolicy: contentSecurityPolicy(), override: true },
       },
+    });
+
+    // SPA client-side routing: a deep link (e.g. /assets/<guid>) has no S3 object. Serve /index.html for any
+    // path whose last segment has no file extension; real files (/assets/index-abc.js) pass through, and a
+    // missing file returns the origin's real 403. A viewer-request function on the S3 behavior only, not
+    // distribution-wide error responses: those would also rewrite the API's 401/403/404 replies at /api/*.
+    const spaRewrite = new cloudfront.Function(this, 'SpaRewrite', {
+      comment: 'Serve /index.html for SPA client-side routes',
+      runtime: cloudfront.FunctionRuntime.JS_2_0,
+      code: cloudfront.FunctionCode.fromInline(SPA_REWRITE_CODE),
     });
 
     const distribution = new cloudfront.Distribution(this, 'Distribution', {
@@ -273,14 +307,9 @@ export class CmsStack extends cdk.Stack {
         cachePolicy: cloudfront.CachePolicy.CACHING_OPTIMIZED,
         responseHeadersPolicy: securityHeaders,
         allowedMethods: cloudfront.AllowedMethods.ALLOW_GET_HEAD,
+        functionAssociations: [{ function: spaRewrite, eventType: cloudfront.FunctionEventType.VIEWER_REQUEST }],
       },
       defaultRootObject: 'index.html',
-      // SPA client-side routing: a deep link (e.g. /assets/<guid>) has no S3 object, so the OAC S3
-      // origin returns 403 (404 covered for completeness). Rewrite both to index.html (200).
-      errorResponses: [
-        { httpStatus: 403, responseHttpStatus: 200, responsePagePath: '/index.html', ttl: cdk.Duration.seconds(0) },
-        { httpStatus: 404, responseHttpStatus: 200, responsePagePath: '/index.html', ttl: cdk.Duration.seconds(0) },
-      ],
       httpVersion: cloudfront.HttpVersion.HTTP2_AND_3,
       enableIpv6: true,
       priceClass: cloudfront.PriceClass.PRICE_CLASS_100,
@@ -290,11 +319,15 @@ export class CmsStack extends cdk.Stack {
       // No custom domain/ACM cert, no WAF, no geo restriction (all off by default; see suppressions).
     });
 
-    this.distributionDomainName = distribution.distributionDomainName;
 
-    // Browser origins allowed to call the API: the CMS site, plus the Vite dev server (`npm run dev`) in dev.
+    // Browser origins allowed to call the API cross-origin. The SPA itself calls /api/* on its own domain
+    // (same-origin, no CORS needed); the CMS site stays listed so an Origin header on its requests is echoed.
+    // The Vite dev server (`npm run dev`) calls the distribution cross-origin: allowed in dev, or in prod when
+    // opted in with `-c cmsAllowLocalhost=true` (.env CMS_ALLOW_LOCALHOST). Keep that off for shared or
+    // customer-facing deployments.
     const siteOrigin = `https://${distribution.distributionDomainName}`;
-    const allowedOrigins = [siteOrigin, ...(isProd ? [] : ['http://localhost:5174'])];
+    const allowLocalhost = !isProd || String(this.node.tryGetContext('cmsAllowLocalhost')) === 'true';
+    const allowedOrigins = [siteOrigin, ...(allowLocalhost ? ['http://localhost:5174'] : [])];
 
     // The invitation email Cognito sends an admin-created operator (its default is a bare "Your username is
     // {username} and temporary password is {####}."): say what it is for, link the CMS, and explain first
@@ -318,8 +351,7 @@ export class CmsStack extends cdk.Stack {
     });
 
     const handler = new lambda.Function(this, 'AssetsFunction', {
-      // No fixed functionName — let CDK derive a stack-unique name so the cms stack can coexist with
-      // (and cleanly replace) any earlier cms/console stacks without a physical-name collision.
+      // No fixed functionName — CDK derives a stack-unique name, so several CMS stacks can coexist.
       runtime: lambda.Runtime.NODEJS_22_X,
       handler: 'index.handler',
       code: lambda.Code.fromAsset(path.join(__dirname, '..', 'lambda', 'assets')),
@@ -342,21 +374,21 @@ export class CmsStack extends cdk.Stack {
 
     handler.addToRolePolicy(
       new iam.PolicyStatement({
-        actions: ['ssm:GetParameters', 'ssm:GetParameter'],
+        actions: ['ssm:GetParameters'],
         resources: [cdk.Stack.of(this).formatArn({ service: 'ssm', resource: 'parameter', resourceName: `${vodStackName}/*` })],
       }),
     );
     handler.addToRolePolicy(
       new iam.PolicyStatement({
-        actions: ['dynamodb:GetItem', 'dynamodb:Query', 'dynamodb:Scan'],
+        actions: ['dynamodb:GetItem', 'dynamodb:Query'],
         resources: [tableArn, `${tableArn}/index/*`],
       }),
     );
 
     // ─── controlled re-drive (WRITE path #1) ────────────────────────────────────────────────
-    // Tightly scoped: DeleteItem on the VOD table (clears a failed record so the Orchestrator's
+    // Tightly scoped: DeleteItem on the VOD table (clears a failed record so the workflow's
     // conditional PutItem reprocesses in place), GetObject on the source bucket (HeadObject reads the
-    // current version-id), and StartExecution on the single Orchestrator state machine — nothing else.
+    // current version-id), and StartExecution on the two entry workflow ARNs (level 1 or 2+) — nothing else.
     handler.addToRolePolicy(
       new iam.PolicyStatement({
         actions: ['dynamodb:DeleteItem'],
@@ -375,12 +407,12 @@ export class CmsStack extends cdk.Stack {
     handler.addToRolePolicy(
       new iam.PolicyStatement({
         actions: ['states:StartExecution'],
-        resources: [orchestratorArn],
+        resources: workflowArns,
       }),
     );
     // list-only (no GetObject) on the destination bucket, scoped to the bucket ARN itself (no
     // wildcard) — just enough for ListObjectsV2 to discover a rendition's actual quality-metrics files
-    // (JSON rescued from packaging mode, or native CSV in GA mode) before handing the browser direct
+    // (JSON rescued from packaging mode, or native CSV with packaging OFF) before handing the browser direct
     // CloudFront URLs to fetch.
     handler.addToRolePolicy(
       new iam.PolicyStatement({
@@ -388,7 +420,7 @@ export class CmsStack extends cdk.Stack {
         resources: [destinationBucketArn],
       }),
     );
-    // the resolution-label lookup reads the delivered HLS master (`<guid>/hls/index.m3u8`)
+    // the resolution-label lookup reads the delivered HLS multivariant playlist (`<guid>/hls/index.m3u8`)
     // body server-side (listHlsResolutionsInOrder) - unlike the list-only patterns elsewhere in this
     // stack, this one genuinely needs GetObject, scoped to the object keyspace only.
     handler.addToRolePolicy(
@@ -400,7 +432,7 @@ export class CmsStack extends cdk.Stack {
 
     // ─── Poster override (WRITE path #2) ───────────────────────────────────────────────────────────
     // Let an operator browse the FRAME_CAPTURE scrub-bar thumbnails (listed via the s3:ListBucket
-    // grant above — same bucket, same no-GetObject pattern as above) and pick one to replace the
+    // grant above, same bucket) and pick one to replace the
     // pipeline's default poster (its first capture). Only a DynamoDB UpdateItem is needed: the chosen
     // frame's CloudFront URL is reconstructed server-side from a regex-validated filename, never
     // accepted from the client as a URL, so no S3 write/read grant is required for this path.
@@ -417,11 +449,11 @@ export class CmsStack extends cdk.Stack {
     }
 
     // ─── Quality-metrics rescue Lambda (event-driven, decoupled from the read API) ─────────
-    // Only when packagingProfile=ON (the intermediate bucket exists) — see the `intermediateBucketName`
+    // Only when packagingProfile=ON and perFrameMetrics=ON (metrics land in the intermediate bucket) — see the `intermediateBucketName`
     // resolution above for why this is a synth-time flag, not an auto-detected lookup. Triggered by
-    // MediaConvert's own `Job State Change` EventBridge event (native, automatic — no GA-core changes
+    // MediaConvert's own `Job State Change` EventBridge event (native, automatic — no core stack changes
     // needed to emit it). See quality-metrics-processor/index.mjs's header comment for why a GetJob
-    // call is needed to disambiguate a rescuable ladder-job1 completion from a packaging job2/GA-mode
+    // call is needed to disambiguate a rescuable ladder-job1 completion from a packaging job2/packaging-OFF
     // completion that share the same `userMetadata.workflow` value.
     if (intermediateBucketArn) {
       const qualityMetricsProcessor = new lambda.Function(this, 'QualityMetricsProcessorFunction', {
@@ -484,6 +516,11 @@ export class CmsStack extends cdk.Stack {
         [
           { id: 'AwsSolutions-L1', reason: 'Pinned to NODEJS_22_X (current supported LTS) for reproducible builds.' },
           {
+            id: 'AwsSolutions-IAM4',
+            reason: 'The function role uses the AWS managed AWSLambdaBasicExecutionRole policy for its CloudWatch Logs writes only.',
+            appliesTo: ['Policy::arn:<AWS::Partition>:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole'],
+          },
+          {
             id: 'AwsSolutions-IAM5',
             reason:
               'mediaconvert:GetJob/DescribeEndpoints have no job-ARN-scoped permission (jobId varies per event; DescribeEndpoints is account-wide by design) — Resource "*" is the only option MediaConvert supports for these read-only actions. s3:GetObject/PutObject wildcards are the intermediate/destination bucket OBJECT keyspaces (`<bucket>/*`), not the bucket ARNs themselves — intentional least privilege, same pattern as the other S3 grants in this stack.',
@@ -496,6 +533,9 @@ export class CmsStack extends cdk.Stack {
     const api = new apigateway.RestApi(this, 'Api', {
       restApiName: `${appName}-${environment}-api`,
       description: 'Authenticated read API for the VOD operator web app (cms).',
+      // REGIONAL: the CMS CloudFront distribution is the edge (an EDGE API would add a second, AWS-managed
+      // CloudFront hop behind it).
+      endpointConfiguration: { types: [apigateway.EndpointType.REGIONAL] },
       deployOptions: {
         stageName: environment,
         loggingLevel: apigateway.MethodLoggingLevel.ERROR,
@@ -509,14 +549,13 @@ export class CmsStack extends cdk.Stack {
         throttlingBurstLimit: 100,
       },
       // Browser CORS only from the CMS site (+ the Vite dev server in dev); the API is bearer-token authed.
+      // The OPTIONS preflight reaches the API through the /api/* behavior (it allows every method).
       defaultCorsPreflightOptions: {
         allowOrigins: allowedOrigins,
         allowMethods: ['GET', 'POST', 'OPTIONS'],
         allowHeaders: ['Authorization', 'Content-Type'],
       },
     });
-
-    apiForCsp = api;
 
     // CORS on 4xx (e.g. 401 from the authorizer) so the browser can read the error.
     api.addGatewayResponse('Default4xx', {
@@ -528,8 +567,11 @@ export class CmsStack extends cdk.Stack {
     const authOpts: apigateway.MethodOptions = { authorizer, authorizationType: apigateway.AuthorizationType.COGNITO };
     const integration = new apigateway.LambdaIntegration(handler);
 
-    api.root.addResource('config').addMethod('GET', integration, authOpts);
-    const assets = api.root.addResource('assets');
+    // Every route lives under /api, the path the CMS distribution forwards to this API unchanged. The
+    // assets Lambda strips the /api prefix before routing (lambda/assets/index.mjs).
+    const apiRoot = api.root.addResource('api');
+    apiRoot.addResource('config').addMethod('GET', integration, authOpts);
+    const assets = apiRoot.addResource('assets');
     assets.addMethod('GET', integration, authOpts);
     const asset = assets.addResource('{guid}');
     asset.addMethod('GET', integration, authOpts);
@@ -550,16 +592,42 @@ export class CmsStack extends cdk.Stack {
       ext.addAssetRoutes?.({ asset, integration, authOpts });
     }
 
+    // ─── /api/* on the CMS distribution -> the REGIONAL API ─────────────────────────────────────────
+    // The origin is built from the API id and the stage name, not RestApiOrigin(api): that reads api.url,
+    // which depends on the deployment and so on every method, and the methods (CORS, the Lambda env, the
+    // Cognito authorizer -> invitation email) depend on this distribution, a CloudFormation cycle.
+    // No caching (every response is per-user). AllViewerExceptHostHeader forwards Authorization and the
+    // query string, and lets CloudFront set Host to the API's own domain, which API Gateway requires.
+    distribution.addBehavior(
+      '/api/*',
+      new origins.HttpOrigin(`${api.restApiId}.execute-api.${this.region}.${this.urlSuffix}`, {
+        originPath: `/${environment}`,
+        protocolPolicy: cloudfront.OriginProtocolPolicy.HTTPS_ONLY,
+        originSslProtocols: [cloudfront.OriginSslPolicy.TLS_V1_2],
+      }),
+      {
+        viewerProtocolPolicy: cloudfront.ViewerProtocolPolicy.HTTPS_ONLY,
+        cachePolicy: cloudfront.CachePolicy.CACHING_DISABLED,
+        originRequestPolicy: cloudfront.OriginRequestPolicy.ALL_VIEWER_EXCEPT_HOST_HEADER,
+        allowedMethods: cloudfront.AllowedMethods.ALLOW_ALL,
+        responseHeadersPolicy: securityHeaders,
+      },
+    );
+
 
     // ─── Outputs consumed by scripts/deploy-all.sh -> frontend/.env + publish ────────────────────
-    new cdk.CfnOutput(this, 'UserPoolId', { value: this.userPoolId, description: 'VITE_COGNITO_USER_POOL_ID' });
+    new cdk.CfnOutput(this, 'UserPoolId', { value: userPool.userPoolId, description: 'VITE_COGNITO_USER_POOL_ID' });
     new cdk.CfnOutput(this, 'UserPoolClientId', { value: userPoolClient.userPoolClientId, description: 'VITE_COGNITO_CLIENT_ID' });
     new cdk.CfnOutput(this, 'IdentityPoolId', { value: identityPool.ref, description: 'VITE_COGNITO_IDENTITY_POOL_ID' });
     new cdk.CfnOutput(this, 'CognitoRegion', { value: this.region, description: 'VITE_COGNITO_REGION' });
-    new cdk.CfnOutput(this, 'ApiUrl', { value: api.url, description: 'VITE_API_URL' });
+    new cdk.CfnOutput(this, 'ApiUrl', { value: `${siteOrigin}/api`, description: 'VITE_API_URL' });
+    new cdk.CfnOutput(this, 'DirectApiUrl', {
+      value: `${api.url}api`,
+      description: 'Direct execute-api URL, for debugging only (Cognito-authed). The web app calls ApiUrl through CloudFront.',
+    });
     new cdk.CfnOutput(this, 'DistributionDomainName', {
-      value: this.distributionDomainName,
-      description: 'CloudFront domain that serves the operator web app (cms) SPA.',
+      value: distribution.distributionDomainName,
+      description: 'CloudFront domain that serves the Operator CMS web app.',
     });
     new cdk.CfnOutput(this, 'SiteBucketName', { value: siteBucket.bucketName, description: 'Private S3 origin bucket (aws s3 sync target).' });
     new cdk.CfnOutput(this, 'DistributionId', { value: distribution.distributionId, description: 'CloudFront distribution id (invalidation target).' });
@@ -571,7 +639,7 @@ export class CmsStack extends cdk.Stack {
         : [
             {
               id: 'AwsSolutions-COG2',
-              reason: `MFA is ${mfaRaw} because this is a non-prod CMS environment or cmsMfa was set explicitly; prod defaults to REQUIRED (TOTP). Set -c cmsMfa=REQUIRED for any shared deployment.`,
+              reason: `MFA is ${mfaRaw} (${isProd ? 'prod, set explicitly with cmsMfa' : 'non-prod default or cmsMfa'}); prod defaults to REQUIRED (TOTP). Set -c cmsMfa=REQUIRED (.env CMS_MFA) for any shared deployment.`,
             },
           ]),
       {
@@ -602,9 +670,12 @@ export class CmsStack extends cdk.Stack {
       api,
       [
         { id: 'AwsSolutions-APIG2', reason: 'No request-body validation model: the GET routes take no body. Of the two write routes, POST /assets/{guid}/redrive is parameterised only by the {guid} path segment and carries no body (the handler validates guid + asset status server-side); POST /assets/{guid}/poster takes a small { frameKey } body, validated server-side against a fixed filename regex (frame.NNNNNNN.jpg) before use — a request-validation model would duplicate that same check, not add safety.' + active.flatMap((ext) => ext.requestValidationNotes ?? []).map((note) => ` ${note}`).join('') },
-        { id: 'AwsSolutions-APIG3', reason: 'No WAF on the companion cms API for now; add a WebACL before external-facing use (same pattern as the delivery protection).' },
-        { id: 'AwsSolutions-APIG4', reason: 'All resource methods use the Cognito authorizer; the CORS OPTIONS preflight is intentionally unauthenticated per the CORS spec.' },
-        { id: 'AwsSolutions-COG4', reason: 'CORS preflight OPTIONS is unauthenticated by design; every data method uses the Cognito User Pools authorizer.' },
+        { id: 'AwsSolutions-APIG3', reason: 'No WAF WebACL on the CMS API by default. Every API method requires a Cognito user pool token. The web app calls the API through the CMS CloudFront distribution (/api/*), and the regional execute-api endpoint is also reachable directly. To add a WAF, associate a REGIONAL WebACL with the API stage and a CLOUDFRONT WebACL with the distribution.' },
+        {
+          id: 'AwsSolutions-IAM4',
+          reason: 'The API Gateway account CloudWatch role uses the AWS managed AmazonAPIGatewayPushToCloudWatchLogs policy, needed for the API access and execution logs.',
+          appliesTo: ['Policy::arn:<AWS::Partition>:iam::aws:policy/service-role/AmazonAPIGatewayPushToCloudWatchLogs'],
+        },
       ],
       true,
     );
@@ -612,23 +683,26 @@ export class CmsStack extends cdk.Stack {
       { id: 'AwsSolutions-S1', reason: 'This IS the access-log bucket (CloudFront standard logs + the site bucket S3 access logs). Enabling access logging on itself would recurse.' },
     ]);
     NagSuppressions.addResourceSuppressions(distribution, [
-      { id: 'AwsSolutions-CFR1', reason: 'Geo restriction is off by default for this internal companion cms (same off-by-default stance as the VOD stack); add an allowlist before external-facing use.' },
-      { id: 'AwsSolutions-CFR2', reason: 'No WAF WebACL on the companion cms for now; add a webAclId (see the streaming-media WAF module) before internet-facing use — consistent with the API APIG3 posture.' },
+      { id: 'AwsSolutions-CFR1', reason: 'No geo restriction by default (the same default as the VOD stack). The web app and API need a Cognito sign-in; add a geo restriction if your operators are in known countries.' },
+      { id: 'AwsSolutions-CFR2', reason: 'No WAF WebACL on the CMS distribution by default; this stack has no setting for one. To add a WAF, associate a CLOUDFRONT-scope WebACL with the distribution (see AwsSolutions-APIG3 for the API).' },
       {
         id: 'AwsSolutions-CFR4',
         reason:
           'The distribution uses the default *.cloudfront.net certificate, for which CloudFront automatically enforces a TLSv1 security policy regardless of MinimumProtocolVersion. A custom domain + ACM certificate would be required to raise it, which is out of scope for this deploy-and-go companion.',
       },
     ]);
-    // Stack-scoped: CDK-managed service roles use AWS managed policies (Lambda basic execution, API
-    // Gateway CloudWatch, log retention) -> IAM4; the API Lambda's read policy uses table `/index/*` +
-    // `/<vodStackName>/*` wildcards (intentionally narrow) -> IAM5. In dev, autoDeleteObjects injects a
-    // Custom::S3AutoDeleteObjects handler (Lambda) whose role uses managed policies + bucket wildcards
-    // and pins its own runtime -> IAM4/IAM5/L1. Prod (RETAIN) omits the custom resource.
-    NagSuppressions.addStackSuppressions(this, [
-      { id: 'AwsSolutions-IAM4', reason: 'CDK-managed service roles (Lambda basic execution, API Gateway CloudWatch, log retention, dev auto-delete-objects) use AWS managed policies. Acceptable for the companion cms.' },
-      { id: 'AwsSolutions-IAM5', reason: 'DynamoDB scoped to the VOD table + its `/index/*` (read) and the table ARN (re-drive DeleteItem + the poster-override UpdateItem, no wildcard); SSM GetParameters scoped to `/<vodStackName>/*`; the re-drive s3:GetObject is scoped to the source bucket object keyspace (`<sourceBucket>/*`, the only wildcard, needed to HeadObject arbitrary source keys) with s3:ListBucket on the bucket ARN (so a missing key HEADs as 404 not 403) and states:StartExecution is scoped to the single Orchestrator ARN (no wildcard); s3:ListBucket on the destination bucket ARN (no `/*`, no GetObject) is shared by the quality-metrics manifest and the poster-override thumbnails listing; dev auto-delete-objects needs wildcard object actions on the buckets it empties. All intentionally narrow.' },
-      { id: 'AwsSolutions-L1', reason: 'The API Lambda is pinned to NODEJS_22_X; CDK-managed custom-resource Lambdas (dev auto-delete-objects) pin their own runtime and are not user-controlled.' },
-    ]);
+    // The API Lambda's role: the managed basic-execution policy (IAM4) and its narrow wildcards (IAM5).
+    NagSuppressions.addResourceSuppressions(
+      handler,
+      [
+        {
+          id: 'AwsSolutions-IAM4',
+          reason: 'The function role uses the AWS managed AWSLambdaBasicExecutionRole policy for its CloudWatch Logs writes only.',
+          appliesTo: ['Policy::arn:<AWS::Partition>:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole'],
+        },
+        { id: 'AwsSolutions-IAM5', reason: 'DynamoDB scoped to the VOD table + its `/index/*` (GetItem and Query only) and the table ARN (re-drive DeleteItem + the poster-override UpdateItem, no wildcard); SSM GetParameters scoped to `/<vodStackName>/*`; the re-drive s3:GetObject is scoped to the source bucket object keyspace (`<sourceBucket>/*`, the only wildcard, needed to HeadObject arbitrary source keys) with s3:ListBucket on the bucket ARN (so a missing key HEADs as 404 not 403) and states:StartExecution is scoped to the two named entry workflow ARNs, `<vodStackName>-orchestrator` and `<vodStackName>-transcode` (no wildcard); s3:ListBucket on the destination bucket ARN is shared by the quality-metrics manifest and the poster-override thumbnails listing, and s3:GetObject on its object keyspace (`<destinationBucket>/*`) reads the delivered HLS multivariant playlist for resolution labels. All intentionally narrow.' },
+      ],
+      true,
+    );
   }
 }

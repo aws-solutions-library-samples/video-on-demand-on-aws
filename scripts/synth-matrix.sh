@@ -45,6 +45,9 @@ case "$(basename "$APP_DIR")" in
       "metrics|-c perFrameMetrics=ON"
       "waf-assoc|-c wafWebAclArn=arn:aws:wafv2:us-east-1:123456789012:global/webacl/vod/abc123"
       "all|-c packagingProfile=ON -c captionsProfile=ON -c adMarkersProfile=ON -c perFrameMetrics=ON"
+      "suffix-allowlist|-c uploadSuffixAllowlist=ON"
+      "foundation|-c deploymentMode=foundation"
+      "foundation-waf-domain|-c deploymentMode=foundation -c wafWebAclArn=arn:aws:wafv2:us-east-1:123456789012:global/webacl/vod/abc123 -c domainName=video.example.com -c certificateArn=arn:aws:acm:us-east-1:123456789012:certificate/abc"
     ) ;;
   waf)
     declare -a COMBOS=(
@@ -58,6 +61,7 @@ case "$(basename "$APP_DIR")" in
     declare -a COMBOS=(
       "cms|"
       "cms-packaging|-c packagingProfile=ON"
+      "cms-packaging-metrics|-c packagingProfile=ON -c perFrameMetrics=ON"
     ) ;;
   *)
     # An app may ship its own matrix instead (same "name|context" lines, see below).
@@ -99,6 +103,8 @@ for entry in "${COMBOS[@]}"; do
   # The SSAI example ADS shared secret is random per synth (constructs/mediatailor.ts); mask it so
   # template diffs stay meaningful.
   sed -i.bak -E 's/(ADS_SHARED_SECRET": "|&key=)[0-9a-f]{32}/\1<masked>/g' "$OUT_DIR/$name/"*.template.json
+  # Mask the solution version (template description) so a version bump alone never shows as a diff.
+  sed -i.bak -E 's/Version [0-9]+\.[0-9]+\.[0-9]+/Version <masked>/g' "$OUT_DIR/$name/"*.template.json
   rm -f "$OUT_DIR/$name/"*.bak
   echo "ok  $name ($(ls cdk.out/*.template.json | wc -l | tr -d ' ') template(s))"
 done

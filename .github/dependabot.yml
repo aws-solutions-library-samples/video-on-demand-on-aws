@@ -1,11 +1,13 @@
 version: 2
 updates:
-  # npm dependencies for every workspace package (one root package-lock.json). The CDK library
-  # version is pinned repo-wide through the root package.json `overrides`; bump it there.
+  # npm dependencies for every workspace package (one root package-lock.json). The root package.json
+  # `overrides` holds the aws-cdk-lib range (one copy repo-wide); Dependabot moves the locked version
+  # within it. Security updates (enable them in the repository settings) open as soon as an advisory
+  # is published; the weekly run below batches routine minor and patch bumps.
   - package-ecosystem: npm
     directory: "/"
     schedule:
-      interval: monthly
+      interval: weekly
     open-pull-requests-limit: 10
     labels:
       - dependencies
@@ -17,8 +19,32 @@ updates:
           - aws-cdk-lib
           - "@aws-solutions-constructs/*"
           - cdk-nag
+      # Every other minor and patch bump in one PR.
+      minor-and-patch:
+        update-types:
+          - minor
+          - patch
 
-  # GitHub Actions used by the CI and CodeQL workflows (keeps SHA pins fresh).
+  # Companion modules: a separate npm workspaces root with its own package-lock.json.
+  - package-ecosystem: npm
+    directory: "/source/modules"
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    labels:
+      - dependencies
+    groups:
+      aws-cdk:
+        patterns:
+          - aws-cdk
+          - aws-cdk-lib
+          - cdk-nag
+      minor-and-patch:
+        update-types:
+          - minor
+          - patch
+
+  # GitHub Actions used by the CI workflow (keeps SHA pins fresh).
   - package-ecosystem: github-actions
     directory: "/"
     schedule:

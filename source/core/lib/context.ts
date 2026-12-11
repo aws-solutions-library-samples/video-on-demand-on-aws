@@ -12,7 +12,7 @@
  *********************************************************************************************************************/
 
 /**
- * Pure-TypeScript, synth-time context parser + validator for the VOD v7.0.0 stack.
+ * Pure-TypeScript, synth-time context parser + validator for the VOD core stack (every level).
  *
  * This module contains NO CDK resources. It reads deploy-time inputs from CDK context
  * (`cdk deploy -c key=value` or the `context` block in `cdk.json`) and validates them,
@@ -34,7 +34,11 @@ import {
   coerceEnum,
   coerceCountryCodes,
   resolveExtensions,
+  DeploymentMode,
+  parseDeploymentMode,
+  assertCapabilitiesForMode,
 } from '@vod/contract';
+export type { DeploymentMode } from '@vod/contract';
 export { ContextReader, VodContextError, contextKeyToEnvVar, withEnvFallback } from '@vod/contract';
 
 import { ActiveExtension, CoreExtension, loadCoreExtensions } from './extensions';
@@ -45,7 +49,7 @@ export type ArchiveSource = 'NONE' | 'GLACIER' | 'DEEP_ARCHIVE';
 /** CloudFront price class (canonical CfnDistribution / `cloudfront.PriceClass` values). */
 export type PriceClass = 'PriceClass_100' | 'PriceClass_200' | 'PriceClass_All';
 
-/** Two-job REMUX_ALL packaging overlay (opt-in). `OFF` (default) = single-job CMAF core. */
+/** Two-job REMUX_ALL packaging feature flag (opt-in). `OFF` (default) = single-job CMAF core. */
 export type PackagingProfile = 'OFF' | 'ON';
 
 /**
@@ -53,7 +57,7 @@ export type PackagingProfile = 'OFF' | 'ON';
  * ESAM SignalProcessingNotification SCC XML sidecar (`<source>.esam.xml`) that accompanies the source
  * media and passes it into the MediaConvert job's `Settings.Esam` so SCTE-35 markers are inserted at the
  * points the XML specifies. Assets with NO sidecar encode normally (graceful skip — no markers). Applies
- * to the GA CMAF core and, when `packagingProfile=ON`, to the REMUX_ALL HLS/CMAF/DASH groups.
+ * to the default CMAF core and, when `packagingProfile=ON`, to the REMUX_ALL HLS/CMAF/DASH groups.
  */
 export type AdMarkersProfile = 'OFF' | 'ON';
 
@@ -62,7 +66,7 @@ export type AdMarkersProfile = 'OFF' | 'ON';
  * byte-identical. `ON` sets `PerFrameMetrics` (VMAF, QVBR, SHOT_CHANGE) on every encode
  * output so MediaConvert writes a per-output CSV report (e.g. `<output>_PSNR.csv`) to the job destination
  * alongside the media. The toggle is surfaced in the Orchestrator `Load Job Config` ($.config.perFrameMetrics).
- * Applies to the GA CMAF encode and, when `packagingProfile=ON`, to the TS-HLS ladder job1 (the REMUX_ALL
+ * Applies to the default CMAF encode and, when `packagingProfile=ON`, to the TS-HLS ladder job1 (the REMUX_ALL
  * passthrough job2 does not encode, so it emits no metrics). Adds encode time and cost — VMAF especially on 4K.
  */
 export type PerFrameMetricsProfile = 'OFF' | 'ON';
@@ -73,22 +77,29 @@ export type PerFrameMetricsProfile = 'OFF' | 'ON';
  * sidecar in the source bucket and, when present, route the Process encode through a captions-enabled
  * variant that adds a `CaptionSelector` (SourceFile = the sidecar) and per-format `CaptionDescriptions`
  * (WebVTT on the HLS/CMAF outputs, IMSC on DASH). Assets with NO sidecar encode normally (graceful skip).
- * Applies to the GA CMAF core and, when `packagingProfile=ON`, to the REMUX_ALL delivery groups —
+ * Applies to the default CMAF core and, when `packagingProfile=ON`, to the REMUX_ALL delivery groups —
  * generated directly on the job2 packaging clone (the passthrough does NOT carry a ladder caption
- * rendition through). Composes with `adMarkersProfile=ON` (both sidecar overlays can be active at once).
+ * rendition through). Composes with `adMarkersProfile=ON` (both sidecar feature flags can be active at once).
  */
 export type CaptionsProfile = 'OFF' | 'ON';
 
 /**
- * MediaConvert thumbnails/poster overlay. `ON` (default) appends a FRAME_CAPTURE output group to the
+ * MediaConvert thumbnails/poster feature flag. `ON` (default) appends a FRAME_CAPTURE output group to the
  * Process encode job that writes periodic thumbnail JPEGs (the first = the poster) under
  * `<guid>/thumbnails/` in the destination bucket, and records the `thumbnailsPrefix` + `posterUrl` on the
- * DynamoDB item for CMS/EPG consumption. Applies to the GA CMAF encode and, when `packagingProfile=ON`,
+ * DynamoDB item for CMS/EPG consumption. Applies to the default CMAF encode and, when `packagingProfile=ON`,
  * to the TS-HLS ladder job1 (the REMUX_ALL passthrough job2 does not decode frames). `OFF` leaves the
  * pipeline byte-identical (no poster/thumbnails — set `-c thumbnailsProfile=OFF` to opt out). Standalone —
  * no cross-field dependency. Adds a little encode time; no new IAM.
  */
 export type ThumbnailsProfile = 'OFF' | 'ON';
+
+/**
+ * Upload-suffix allowlist. `ON` starts a workflow only for video file suffixes (`.mp4`, `.mov`, `.mxf`, ...,
+ * lower and upper case). Always `ON` at level 1. At level 2+ `OFF` (default) keeps the exclusion list
+ * (every object except sidecars starts a workflow), so `.ts`, `.avi` and extensionless keys keep working.
+ */
+export type UploadSuffixAllowlist = 'OFF' | 'ON';
 
 /**
  * Literal-string boolean. ASL `Choice` states use `StringEquals: 'true'`, so booleans are
@@ -103,7 +114,14 @@ export type BoolString = 'true' | 'false';
  * {@link parseVodContext}, so downstream constructs never have to re-derive defaults.
  */
 export interface VodContext {
-  /** SNS subscription email (required). Replaces the v6 `AdminEmail` CFN parameter. */
+  /**
+   * How the core stack runs its workflow. `full` (default) = level 2, VOD on AWS: Orchestrator + Ingest,
+   * Process and Publish. `foundation` = level 1, VOD Foundation: one transcode state machine. Settings that
+   * need level 2+ are rejected at synth in `foundation` (see `CAPABILITIES` in `@vod/contract`).
+   */
+  readonly deploymentMode: DeploymentMode;
+
+  /** SNS subscription email (required). */
   readonly email: string;
 
   /** Optional explicit stack name (also used as the archive-lifecycle tag key). */
@@ -142,13 +160,13 @@ export interface VodContext {
 
   /**
    * Optional browser origins allowed to upload to the source bucket (operator-console self-service
-   * upload). Omitted (default) = no source-bucket CORS, GA template byte-identical. Set to the
+   * upload). Omitted (default) = no source-bucket CORS, default template byte-identical. Set to the
    * console origin(s), e.g. `http://localhost:5174` or the hosted console domain.
    */
   readonly uploadCorsOrigins?: string[];
 
   /**
-   * Opt-in: the two-job REMUX_ALL packaging overlay. `OFF` (default) leaves the single-job CMAF core
+   * Opt-in: the two-job REMUX_ALL packaging feature flag. `OFF` (default) leaves the single-job CMAF core
    * byte-identical. `ON` routes the Process stage through a TS-HLS ABR ladder job (job1 -> intermediate
    * bucket) then a REMUX_ALL passthrough packaging job (job2 -> destination: HLS/TS, CMAF-HLS and DASH).
    * -> `${INTERMEDIATE_BUCKET}` (only when ON).
@@ -165,7 +183,7 @@ export interface VodContext {
 
   /**
    * MediaConvert per-frame quality metric reports. `OFF` (default) leaves the pipeline byte-identical.
-   * `ON` splices `PerFrameMetrics` into each encode output (GA CMAF tiers + the packaging TS-HLS
+   * `ON` splices `PerFrameMetrics` into each encode output (default CMAF tiers + the packaging TS-HLS
    * ladder job1) so a per-output CSV lands in the job destination, and surfaces the toggle in the
    * Orchestrator `Load Job Config` ($.config.perFrameMetrics -> `${PER_FRAME_METRICS}`).
    */
@@ -180,11 +198,14 @@ export interface VodContext {
   readonly captionsProfile: CaptionsProfile;
 
   /**
-   * MediaConvert thumbnails/poster overlay. `ON` (default) appends a FRAME_CAPTURE output group to the
+   * MediaConvert thumbnails/poster feature flag. `ON` (default) appends a FRAME_CAPTURE output group to the
    * Process encode job (poster + periodic thumbnail JPEGs under `<guid>/thumbnails/`) and records
    * `thumbnailsPrefix`/`posterUrl` on the DynamoDB item. `OFF` leaves the pipeline byte-identical.
    */
   readonly thumbnailsProfile: ThumbnailsProfile;
+
+  /** Only video file suffixes start a workflow. Default `ON` at level 1, `OFF` at level 2+. */
+  readonly uploadSuffixAllowlist: UploadSuffixAllowlist;
 
   /**
    * The enabled extensions (see `./extensions.ts`), in name order. Empty in the core distribution. Each
@@ -195,6 +216,12 @@ export interface VodContext {
 
 // RFC-ish email: non-space/@ local part, an @, a domain, a dot, and a TLD.
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+/**
+ * Physical stack name: a CloudFormation name (letter first, then letters, digits, hyphens) of 3-67 chars. The
+ * DynamoDB table is named after the stack (min 3) and `<stack>-orchestrator` is the longest derived state
+ * machine name (max 80). Keep in sync with `v_stack_name` in scripts/lib/wizard.sh.
+ */
+const STACK_NAME_REGEX = /^[A-Za-z][A-Za-z0-9-]{2,66}$/;
 
 const ARCHIVE_SOURCE_VALUES: readonly ArchiveSource[] = ['NONE', 'GLACIER', 'DEEP_ARCHIVE'];
 const PRICE_CLASS_VALUES: readonly PriceClass[] = ['PriceClass_100', 'PriceClass_200', 'PriceClass_All'];
@@ -295,7 +322,7 @@ function coerceRetentionDays(value: unknown): number | undefined {
 /**
  * Normalize the optional list of browser origins allowed to upload to the source bucket (console
  * self-service upload). Accepts a JSON array or a comma-separated string; each must be a bare
- * `http(s)://host[:port]` origin (no path). Omitted = no source-bucket CORS (GA byte-identical).
+ * `http(s)://host[:port]` origin (no path). Omitted = no source-bucket CORS (default byte-identical).
  */
 function coerceUploadCorsOrigins(value: unknown): string[] | undefined {
   if (value === undefined) {
@@ -346,6 +373,15 @@ export function parseVodContext(reader: ContextReader, available: readonly CoreE
   if (stackNameRaw !== undefined && typeof stackNameRaw !== 'string') {
     throw new VodContextError(`'stackName' must be a string; received ${JSON.stringify(stackNameRaw)}.`);
   }
+  if (stackNameRaw !== undefined && !STACK_NAME_REGEX.test(stackNameRaw)) {
+    throw new VodContextError(
+      `'stackName' must be 3-67 letters, digits and hyphens, starting with a letter; received ${JSON.stringify(stackNameRaw)}.`,
+    );
+  }
+
+  const deploymentMode = parseDeploymentMode(reader);
+  // Level 1 accepts only the level 1 defaults of every level 2+ setting; names the fix otherwise.
+  assertCapabilitiesForMode(reader, deploymentMode);
 
   const packagingProfile = coerceEnum(
     raw(reader, 'packagingProfile'),
@@ -356,6 +392,7 @@ export function parseVodContext(reader: ContextReader, available: readonly CoreE
   const adMarkersProfile = coerceEnum(raw(reader, 'adMarkersProfile'), 'adMarkersProfile', AD_MARKERS_PROFILE_VALUES, 'OFF');
 
   const core: CoreContext = {
+    deploymentMode,
     email: emailRaw,
     stackName: stackNameRaw as string | undefined,
     archiveSource: coerceEnum(raw(reader, 'archiveSource'), 'archiveSource', ARCHIVE_SOURCE_VALUES, 'NONE'),
@@ -385,7 +422,14 @@ export function parseVodContext(reader: ContextReader, available: readonly CoreE
       raw(reader, 'thumbnailsProfile'),
       'thumbnailsProfile',
       THUMBNAILS_PROFILE_VALUES,
-      'ON',
+      // Thumbnails + poster are part of level 2 by default; level 1 has none.
+      deploymentMode === 'foundation' ? 'OFF' : 'ON',
+    ),
+    uploadSuffixAllowlist: coerceEnum(
+      raw(reader, 'uploadSuffixAllowlist'),
+      'uploadSuffixAllowlist',
+      ['OFF', 'ON'] as const,
+      deploymentMode === 'foundation' ? 'ON' : 'OFF',
     ),
   };
   const extensions = resolveExtensions(reader, available)

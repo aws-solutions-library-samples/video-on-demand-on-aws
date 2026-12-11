@@ -4,7 +4,7 @@
  */
 
 /**
- * The per-asset metadata gate (`overlays/asset-metadata.ts`): with a sidecar overlay ON, the Orchestrator
+ * The per-asset metadata gate (`feature-flags/asset-metadata.ts`): with a sidecar feature flag ON, the Orchestrator
  * reads `<source>.json` and skips a sidecar read when the metadata sets that flag to false, so a stale
  * `.vtt` / `.esam.xml` from an earlier upload of the same key is not applied. OFF stays byte-identical.
  */
@@ -59,7 +59,7 @@ describe('asset metadata gate (Read Asset Metadata + Captions/Ad Markers Request
   const cms = (captions: boolean, adMarkers: boolean) => ({
     assetMetaRead: {
       body: JSON.stringify(
-        { schema: 'vod-asset-metadata/1', title: 't', adMarkers, captions, automatedCaptions: false, verticalCrop: false },
+        { schema: 'vod-asset-metadata/1', title: 't', adMarkers, captions },
         null,
         2,
       ),

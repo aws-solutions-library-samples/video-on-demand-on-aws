@@ -13,19 +13,19 @@
 
 /**
  * MediaConvert job-template loader + transform ({@link buildJobSettings}). Lives apart from `./asl.ts`
- * (which re-exports it) so the overlay modules that build job settings (`./overlays/packaging.ts`,
- * `./overlays/variants.ts`) can import it without an import cycle through the composer.
+ * (which re-exports it) so the feature flag modules that build job settings (`./feature-flags/packaging.ts`,
+ * `./feature-flags/variants.ts`) can import it without an import cycle through the composer.
  */
 
 import * as fs from 'fs';
 import * as path from 'path';
 
-import { applyEsamToSettings, applyScte35ToGroup } from './overlays/ad-markers';
-import { applyCaptionSelector, applyCaptionsToGroup } from './overlays/captions';
-import { SENTINEL_FILE_INPUT, sentinelForDestination } from './overlays/jsonata';
-import { applyPerFrameMetricsToGroup } from './overlays/metrics';
-import { appendFrameCaptureGroup } from './overlays/thumbnails';
-import { JobProfile, JobSettingsOptions, JsonObject } from './overlays/types';
+import { applyEsamToSettings, applyScte35ToGroup } from './feature-flags/ad-markers';
+import { applyCaptionSelector, applyCaptionsToGroup } from './feature-flags/captions';
+import { SENTINEL_FILE_INPUT, sentinelForDestination } from './feature-flags/jsonata';
+import { applyPerFrameMetricsToGroup } from './feature-flags/metrics';
+import { appendFrameCaptureGroup } from './feature-flags/thumbnails';
+import { JobProfile, JobSettingsOptions, JsonObject } from './feature-flags/types';
 import { extensionsWith } from './extensions';
 
 const JOB_TEMPLATES_DIR = path.join(__dirname, 'job-templates');
@@ -49,7 +49,6 @@ const OUTPUT_GROUP_SETTINGS_KEYS = [
   'CmafGroupSettings',
   'HlsGroupSettings',
   'DashIsoGroupSettings',
-  'MsSmoothGroupSettings',
 ] as const;
 
 /** Read + parse a JSON file, throwing a contextual error if it is missing or malformed. */
@@ -71,7 +70,7 @@ export function readJson(filePath: string): JsonObject {
  * Read a job-template profile and transform its per-execution runtime placeholders into ASL
  * intrinsic (`.$`) keys, returning the resulting MediaConvert `Settings` object.
  *
- * With default {@link JobSettingsOptions} this reproduces the GA single-job behavior exactly:
+ * With default {@link JobSettingsOptions} this reproduces the default single-job behavior exactly:
  * `Inputs[0].FileInput` -> `"FileInput.$": "$.fileUri"`, and the single output group's `Destination`
  * -> `"Destination.$": "States.Format('s3://${DESTINATION_BUCKET}/{}/index', $.guid)"`.
  *
@@ -158,7 +157,7 @@ export function buildJobSettings(profile: JobProfile, opts: JobSettingsOptions =
     applyEsamToSettings(settings, opts.esam, Boolean(opts.jsonata));
   }
 
-  // Thumbnails/poster overlay: append a FRAME_CAPTURE group LAST — after the per-group destination
+  // Thumbnails/poster feature flag: append a FRAME_CAPTURE group LAST — after the per-group destination
   // rewrite and the per-output (ESAM/PerFrameMetrics) loops above — so those never see it and its
   // FILE_GROUP_SETTINGS destination stays pinned to the DESTINATION bucket (not the intermediate bucket,
   // even when this rides the packaging ladder job1).

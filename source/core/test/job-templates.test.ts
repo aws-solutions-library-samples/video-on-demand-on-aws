@@ -44,12 +44,12 @@ describe.each(TIERS)('CMAF job template: %s', (tier) => {
 });
 
 // -------------------------------------------------------------------------------------------------
-// Packaging overlay templates (per-tier TS-HLS ladders + job2 REMUX_ALL passthrough).
+// Packaging feature flag templates (per-tier TS-HLS ladders + job2 REMUX_ALL passthrough).
 // -------------------------------------------------------------------------------------------------
 const LADDER_TIERS = ['sd', 'hd', 'uhd'];
 const pkg = JSON.parse(fs.readFileSync(path.join(TEMPLATE_DIR, 'package-drm.json'), 'utf-8'));
 
-describe.each(LADDER_TIERS)('packaging overlay job1 template: %s-ladder.json (TS-HLS ABR mezzanine)', (tier) => {
+describe.each(LADDER_TIERS)('packaging feature flag job1 template: %s-ladder.json (TS-HLS ABR mezzanine)', (tier) => {
   const ladder = JSON.parse(fs.readFileSync(path.join(TEMPLATE_DIR, `${tier}-ladder.json`), 'utf-8'));
   const group = ladder.OutputGroups[0];
 
@@ -72,13 +72,13 @@ describe.each(LADDER_TIERS)('packaging overlay job1 template: %s-ladder.json (TS
   });
 });
 
-describe('packaging overlay job2 template: package-drm.json (REMUX_ALL passthrough, 3 formats)', () => {
+describe('packaging feature flag job2 template: package-drm.json (REMUX_ALL passthrough, 3 formats)', () => {
   const groups = pkg.OutputGroups;
   const byName = (n: string) => groups.find((g: any) => g.Name === n);
   const videoOf = (g: any) => g.Outputs.find((o: any) => o.VideoDescription?.CodecSettings?.Codec);
 
   test('reads its input with the default/AUTO video selector (no Streams, no Rotate/ColorSpace)', () => {
-    // AUTO + REMUX_ALL passes through EVERY rendition of the mezzanine master regardless of count
+    // AUTO + REMUX_ALL passes through EVERY rendition of the mezzanine multivariant playlist regardless of count
     // (verified live), so no Streams enumeration is pinned. Passthrough also rejects
     // Rotate/ColorSpace (MediaConvert error 1999), hence the minimal selector.
     expect(pkg.Inputs[0].VideoSelector.SelectorType).toBeUndefined();

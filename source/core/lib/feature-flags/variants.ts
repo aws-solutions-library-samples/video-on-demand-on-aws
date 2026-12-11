@@ -12,7 +12,7 @@
  *********************************************************************************************************************/
 
 /**
- * The shared JSONata variant engine used by the captions + ad-markers overlays: converts the Encode
+ * The shared JSONata variant engine used by the captions + ad-markers feature flags: converts the Encode
  * {SD,HD,UHD} / Package DRM Tasks into a runtime `$lookup` over synth-time Settings variants. The
  * sentinels + expression helpers it relies on live in `./jsonata.ts`.
  */
@@ -67,8 +67,8 @@ function applyVariantLookup(
 }
 
 /** Sentinel->JSONata-expression replacements for a tier encode (job1 mezzanine when packaging, else the
- * single GA job) — see {@link SENTINEL_FILE_INPUT}. Captions never touch this state when packaging=ON
- * (they're regenerated on Package DRM instead — see {@link applyCaptionsAndAdMarkersOverlays}), but the
+ * single default job) — see {@link SENTINEL_FILE_INPUT}. Captions never touch this state when packaging=ON
+ * (they're regenerated on Package DRM instead — see {@link applyCaptionsAndAdMarkersFeatureFlags}), but the
  * SOURCE_FILE mapping is harmless to include unconditionally since it simply won't appear in that case. */
 function tierReplacements(packaging: boolean, thumbnails: boolean, extensions: readonly ActiveExtension[]): Record<string, string> {
   const destToken = packaging ? 'INTERMEDIATE_BUCKET' : 'DESTINATION_BUCKET';
@@ -111,7 +111,7 @@ function packageDrmReplacements(extensions: readonly ActiveExtension[]): Record<
 /**
  * Which Settings variants a state actually needs, and the JSONata expression picking the right one at
  * runtime. `captionsApply=false` neutralizes captions for this call site (the tier encode when packaging
- * is ON — see {@link applyCaptionsAndAdMarkersOverlays}), collapsing to just the ad-markers axis (or no
+ * is ON — see {@link applyCaptionsAndAdMarkersFeatureFlags}), collapsing to just the ad-markers axis (or no
  * axis at all, i.e. a single always-'plain' variant, if ad-markers is also off for this call).
  */
 function variantPlan(adMarkers: boolean, captions: boolean, captionsApply: boolean): { keys: Array<'esam' | 'captions' | 'both'>; keyExpr: string } {
@@ -127,27 +127,27 @@ function variantPlan(adMarkers: boolean, captions: boolean, captionsApply: boole
 }
 
 /**
- * Apply the captions/ad-markers overlays to the (already tier-spliced, already packaging-injected)
+ * Apply the captions/ad-markers feature flags to the (already tier-spliced, already packaging-injected)
  * Process ASL as JSONata variant lookups on the EXISTING singular Encode {SD,HD,UHD} and Package DRM
  * Tasks, instead of Choice-routed state clones. `Choose Tier`/`Tier {SD,HD,UHD}` are left completely
  * alone — tier selection is a genuine per-asset choice (resolution ceiling), not a pass-through flag, and
- * stays singular regardless of which overlays are ON (there's nothing left for a Choice/clone to route
+ * stays singular regardless of which feature flags are ON (there's nothing left for a Choice/clone to route
  * between: the Ad Markers?/Captions? gates and the Choose-Tier/Tier/Encode/Package-DRM clones they used
  * to drive are gone). See {@link SENTINEL_FILE_INPUT} for why a sentinel/text-substitution technique is
  * needed to embed per-execution-dynamic values (FileInput/Destination/SourceFile/SccXml) inside the
  * variants map, and the `aws-step-functions` AWS skill for the underlying JSONata mechanics this relies
  * on (`Arguments` replaces `Parameters`, `Output` replaces `ResultPath` — including inside `Catch`).
  *
- * Captions are produced directly on the tier encode when NOT packaging (the GA CMAF single job); when
+ * Captions are produced directly on the tier encode when NOT packaging (the default CMAF single job); when
  * packaging, they're generated on Package DRM instead (a REMUX_ALL passthrough job2 does NOT carry a
  * caption rendition through from its ladder input — verified live), which is why the
  * tier-encode variant plan passes `captionsApply=false` when packaging (captions never affect job1's
  * Settings in that case) while Package DRM's variant plan always passes `captionsApply=true`.
  *
  * Only called when `adMarkersProfile=ON` or `captionsProfile=ON`; when both are OFF the Process ASL is
- * untouched (byte-identical to the GA core), exactly as before. `process.asl.json` on disk is never edited.
+ * untouched (byte-identical to the default core), exactly as before. `process.asl.json` on disk is never edited.
  */
-export function applyCaptionsAndAdMarkersOverlays(states: JsonObject, context: VodContext): void {
+export function applyCaptionsAndAdMarkersFeatureFlags(states: JsonObject, context: VodContext): void {
   const packaging = context.packagingProfile === 'ON';
   const perFrameMetrics = context.perFrameMetrics === 'ON';
   const thumbnails = context.thumbnailsProfile === 'ON';

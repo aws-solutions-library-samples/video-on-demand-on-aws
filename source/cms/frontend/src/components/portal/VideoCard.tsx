@@ -2,7 +2,7 @@
  * Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved. Apache-2.0.
  *
  * Portal video tile: an edge-to-edge 16:9 poster over a compact title/metadata block, used by both the
- * Portal grid and the watch-page "More videos" rail. Poster-less assets (pre-thumbnails-overlay, or a
+ * Portal grid and the watch-page "More videos" rail. Poster-less assets (pre-thumbnails-feature-flag, or a
  * 404'd poster) fall back to a CSS-only placeholder block (no image asset), matching the Assets table's
  * `Thumb` idiom. Cloudscape primitives + inline styles only (repo convention: no Tailwind).
  */

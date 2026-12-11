@@ -4,11 +4,11 @@
  */
 
 /**
- * Unit tests for the captions (WebVTT/IMSC) overlay (`captionsProfile`). Mirrors the ad-markers
- * overlay tests: OFF must be byte-identical (no CaptionSelector/CaptionDescriptions, no Captions? branch,
+ * Unit tests for the captions (WebVTT/IMSC) feature flag (`captionsProfile`). Mirrors the ad-markers
+ * feature flag tests: OFF must be byte-identical (no CaptionSelector/CaptionDescriptions, no Captions? branch,
  * no Read Caption Sidecar), ON must splice the input CaptionSelector + per-format caption outputs and the
  * runtime graceful-skip branch, captions must reach the REMUX_ALL delivery via the job1 ladder (job2
- * passthrough unchanged), and the overlay must COEXIST with the ad-markers overlay (four encode chains).
+ * passthrough unchanged), and the feature flag must COEXIST with the ad-markers feature flag (four encode chains).
  */
 
 import { buildJobSettings, composeProcessAsl, composeOrchestratorAsl, JsonObject } from '../lib/asl';
@@ -19,7 +19,7 @@ function ctx(values: Record<string, unknown>): VodContext {
   return parseVodContext(reader);
 }
 
-// Explicit thumbnailsProfile: 'OFF' — thumbnails default flipped to ON; OFF here means "pure GA core,
+// Explicit thumbnailsProfile: 'OFF' — thumbnails default flipped to ON; OFF here means "pure default core,
 // nothing on" for the byte-identical baseline below.
 const OFF = ctx({ email: 'ci@example.com', thumbnailsProfile: 'OFF' });
 const CAP = ctx({ email: 'ci@example.com', captionsProfile: 'ON' });
@@ -53,7 +53,7 @@ describe('buildJobSettings — captions injection', () => {
     expect(captionOutput(groupByName(s, 'CMAF'))).toBeUndefined();
   });
 
-  test('GA CMAF tier: input CaptionSelector (WebVTT sidecar) + a WebVTT caption output on the CMAF group', () => {
+  test('default CMAF tier: input CaptionSelector (WebVTT sidecar) + a WebVTT caption output on the CMAF group', () => {
     const s = buildJobSettings('hd', { captions: { sourceFileRef: SOURCE_FILE_REF } });
     const selector = captionSelector(s) as JsonObject;
     const fileSource = (selector.SourceSettings as JsonObject).FileSourceSettings as JsonObject;
@@ -84,7 +84,7 @@ describe('composeProcessAsl — captions OFF (byte-identical)', () => {
   });
 });
 
-describe('composeProcessAsl — captions ON (packaging OFF, GA CMAF): JSONata variant lookup, no Choice/clones', () => {
+describe('composeProcessAsl — captions ON (packaging OFF, default CMAF): JSONata variant lookup, no Choice/clones', () => {
   const states = composeProcessAsl(CAP).States as JsonObject;
 
   test('no Captions? gate, no clones — Encode SD converts in place', () => {
@@ -108,7 +108,7 @@ describe('composeProcessAsl — captions ON (packaging OFF, GA CMAF): JSONata va
     expect(settingsExpr).toContain("$states.input.config.captions.captionsEnabled = 'true'");
   });
 
-  test('the "captions" variant (built the same way applyCaptionsAndAdMarkersOverlays does) carries a CaptionSelector; "plain" does not', () => {
+  test('the "captions" variant (built the same way applyCaptionsAndAdMarkersFeatureFlags does) carries a CaptionSelector; "plain" does not', () => {
     const captionsVariant = buildJobSettings('sd', { jsonata: true, captions: { sourceFileRef: SOURCE_FILE_REF } });
     const plainVariant = buildJobSettings('sd', { jsonata: true });
     expect(captionSelector(captionsVariant)).toBeDefined();
@@ -168,7 +168,7 @@ describe('composeProcessAsl — coexistence with ad-markers (both ON)', () => {
     expect(settingsExpr).toMatch(/\?\s*'both'\s*:/);
   });
 
-  test('the "both" variant (built the same way applyCaptionsAndAdMarkersOverlays does) carries BOTH Esam and a CaptionSelector', () => {
+  test('the "both" variant (built the same way applyCaptionsAndAdMarkersFeatureFlags does) carries BOTH Esam and a CaptionSelector', () => {
     const both = buildJobSettings('sd', {
       jsonata: true,
       esam: { sccXmlRef: '$.config.esam.esamXml' },

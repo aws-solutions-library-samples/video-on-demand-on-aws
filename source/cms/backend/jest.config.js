@@ -11,7 +11,6 @@ module.exports = {
   // Extensions (backend/extensions/<name>/test) carry their own tests; the directory is optional.
   roots: ['<rootDir>/test', ...(fs.existsSync(path.join(__dirname, 'extensions')) ? ['<rootDir>/extensions'] : [])],
   testMatch: ['**/*.test.ts'],
-  // Resolve TypeScript sources before any compiled .js left beside them by `tsc`.
   moduleFileExtensions: ['ts', 'js', 'json'],
   transform: {
     '^.+\\.tsx?$': 'ts-jest'

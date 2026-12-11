@@ -1,5 +1,5 @@
 {
-  "Comment": "VOD Process stage (native integrations, no Lambda): a child of the Orchestrator state machine. Select the probed VIDEO track height, choose the sd|hd|uhd tier (with optional metadata override), submit a single static-CMAF (HLS+DASH) Automated-ABR MediaConvert job via createJob.sync, and record outputs + playback URLs in DynamoDB. Its state is returned as Output for the orchestrator to forward to Publish. The MediaConvert account endpoint ${MEDIACONVERT_ENDPOINT} is resolved automatically by the optimized createJob.sync integration, so it is not passed as a Task parameter. On any failure it ends in the Fail state, which propagates the error/cause to the orchestrator's Catch.",
+  "Comment": "VOD Process stage (native integrations, no Lambda): a child of the Orchestrator state machine. Select the probed VIDEO track height, choose the sd|hd|uhd tier (with optional metadata override), submit a single static-CMAF (HLS+DASH) Automated-ABR MediaConvert job via createJob.sync, and record outputs + playback URLs in DynamoDB. Its state is returned as Output for the orchestrator to forward to Publish. On any failure it ends in the Fail state, which propagates the error/cause to the orchestrator's Catch.",
   "StartAt": "Extract Video Metadata",
   "States": {
     "Extract Video Metadata": {
@@ -68,7 +68,7 @@
     },
     "Encode SD": {
       "Type": "Task",
-      "Comment": "Submit the SD MediaConvert job and block to completion via the optimized createJob.sync integration. The JOB_SETTINGS_SD placeholder is replaced at synth time with the full sd MediaConvert Settings object (single CMAF HLS+DASH output group, Automated ABR, QVBR + MULTI_PASS_HQ; video + audio only - captions are a deferred opt-in overlay); that injected object carries the runtime FileInput (source URI) and CMAF Destination (s3://.../<guid>/index) reference paths.",
+      "Comment": "Submit the SD MediaConvert job and block to completion via the optimized createJob.sync integration. The JOB_SETTINGS_SD placeholder is replaced at synth time with the full sd MediaConvert Settings object (single CMAF HLS+DASH output group, Automated ABR, QVBR + MULTI_PASS_HQ; video + audio only - captions come from the opt-in captionsProfile feature flag); that injected object carries the runtime FileInput (source URI) and CMAF Destination (s3://.../<guid>/index) reference paths.",
       "Resource": "arn:aws:states:::mediaconvert:createJob.sync",
       "TimeoutSeconds": 3600,
       "Parameters": {

@@ -12,21 +12,18 @@
  *********************************************************************************************************************/
 
 /**
- * Fine-grained assertions for the VOD v7.0.0 GA stack, using `aws-cdk-lib/assertions`
- * (`Template.fromStack` / `Annotations.fromStack`). Replaces the v6 whole-stack snapshot test and
- * the removed `@aws-cdk/assert` dependency.
+ * Fine-grained assertions for the VOD core stack, using `aws-cdk-lib/assertions`
+ * (`Template.fromStack` / `Annotations.fromStack`); no whole-stack snapshot.
  *
  * These assertions encode the stack's hard guardrails: near-zero solution-authored Lambdas, native Step Functions integrations only, three
  * state machines, CMAF-only delivery, no MediaPackage / MediaConvert custom resources, least-
  * privilege IAM, and a clean cdk-nag gate.
  */
 
-import * as cdk from 'aws-cdk-lib';
-import { Template, Match, Annotations } from 'aws-cdk-lib/assertions';
-import { AwsSolutionsChecks } from 'cdk-nag';
-import { VideoOnDemand } from '../lib/vod-stack';
+import { Template, Match } from 'aws-cdk-lib/assertions';
+import { synthWith } from './synth';
 
-/** Managed CloudFront **CachingOptimized** cache policy id (blueprint: replaces the v6 maxTtl=0 policy). */
+/** Managed CloudFront **CachingOptimized** cache policy id. */
 const MANAGED_CACHING_OPTIMIZED_ID = '658327ea-f89d-4fab-a63d-7e88639e58f6';
 /** Managed **CORS_ALLOW_ALL_ORIGINS_WITH_PREFLIGHT_AND_SECURITY_HEADERS** response-headers policy id.
  *  CORS (incl. preflight) + security headers; preflight is answered by the S3 origin (bucket CORS). */
@@ -42,114 +39,18 @@ const ENCODE_STATES = ['Encode SD', 'Encode HD', 'Encode UHD'] as const;
 /** State-machine name suffixes the workflow must produce (`${AWS::StackName}-<suffix>`). */
 const SM_SUFFIXES = ['-orchestrator', '-ingest', '-process', '-publish'] as const;
 
-/**
- * Build + synthesize the stack once (with the cdk-nag `AwsSolutionsChecks` aspect, exactly as
- * `bin/vod.ts` does) and memoize the resulting `Template` / `Annotations`.
- */
-let cached: { template: Template; annotations: Annotations } | undefined;
-function synth(): { template: Template; annotations: Annotations } {
-  if (!cached) {
-    // thumbnailsProfile defaults ON (see context.ts); explicitly OFF here so this stays the "pure GA
-    // core, nothing on" baseline the many OFF/default describe blocks below compare against.
-    const app = new cdk.App({ context: { email: 'ci@example.com', thumbnailsProfile: 'OFF' } });
-    const stack = new VideoOnDemand(app, 'VideoOnDemand');
-    cdk.Aspects.of(stack).add(new AwsSolutionsChecks({ verbose: true }));
-    cached = { template: Template.fromStack(stack), annotations: Annotations.fromStack(stack) };
-  }
-  return cached;
-}
-
-/** Synthesize the stack with the packaging overlay ON. Memoized. */
-let cachedOn: { template: Template; annotations: Annotations } | undefined;
-function synthOn(): { template: Template; annotations: Annotations } {
-  if (!cachedOn) {
-    const app = new cdk.App({
-      context: {
-        email: 'ci@example.com',
-        packagingProfile: 'ON',
-      },
-    });
-    const stack = new VideoOnDemand(app, 'VideoOnDemandPkg');
-    cdk.Aspects.of(stack).add(new AwsSolutionsChecks({ verbose: true }));
-    cachedOn = { template: Template.fromStack(stack), annotations: Annotations.fromStack(stack) };
-  }
-  return cachedOn;
-}
-
-/** Synthesize the stack with the ad-markers (ESAM) overlay ON. Memoized. */
-let cachedAdm: { template: Template; annotations: Annotations } | undefined;
-function synthAdMarkers(): { template: Template; annotations: Annotations } {
-  if (!cachedAdm) {
-    const app = new cdk.App({ context: { email: 'ci@example.com', adMarkersProfile: 'ON' } });
-    const stack = new VideoOnDemand(app, 'VideoOnDemandAdm');
-    cdk.Aspects.of(stack).add(new AwsSolutionsChecks({ verbose: true }));
-    cachedAdm = { template: Template.fromStack(stack), annotations: Annotations.fromStack(stack) };
-  }
-  return cachedAdm;
-}
-
-/** Synthesize the stack with ad markers ON layered on the packaging overlay (ON). Memoized. */
-let cachedAdmPkg: { template: Template; annotations: Annotations } | undefined;
-function synthAdMarkersPkg(): { template: Template; annotations: Annotations } {
-  if (!cachedAdmPkg) {
-    const app = new cdk.App({
-      context: { email: 'ci@example.com', adMarkersProfile: 'ON', packagingProfile: 'ON' },
-    });
-    const stack = new VideoOnDemand(app, 'VideoOnDemandAdmPkg');
-    cdk.Aspects.of(stack).add(new AwsSolutionsChecks({ verbose: true }));
-    cachedAdmPkg = { template: Template.fromStack(stack), annotations: Annotations.fromStack(stack) };
-  }
-  return cachedAdmPkg;
-}
-
-/** Synthesize the stack with per-frame metrics ON (QC overlay). Memoized. */
-let cachedPfm: { template: Template; annotations: Annotations } | undefined;
-function synthPerFrameMetrics(): { template: Template; annotations: Annotations } {
-  if (!cachedPfm) {
-    const app = new cdk.App({ context: { email: 'ci@example.com', perFrameMetrics: 'ON' } });
-    const stack = new VideoOnDemand(app, 'VideoOnDemandPfm');
-    cdk.Aspects.of(stack).add(new AwsSolutionsChecks({ verbose: true }));
-    cachedPfm = { template: Template.fromStack(stack), annotations: Annotations.fromStack(stack) };
-  }
-  return cachedPfm;
-}
-
-/** Synthesize the stack with the captions overlay ON (WebVTT/IMSC). Memoized. */
-let cachedCap: { template: Template; annotations: Annotations } | undefined;
-function synthCaptions(): { template: Template; annotations: Annotations } {
-  if (!cachedCap) {
-    const app = new cdk.App({ context: { email: 'ci@example.com', captionsProfile: 'ON' } });
-    const stack = new VideoOnDemand(app, 'VideoOnDemandCap');
-    cdk.Aspects.of(stack).add(new AwsSolutionsChecks({ verbose: true }));
-    cachedCap = { template: Template.fromStack(stack), annotations: Annotations.fromStack(stack) };
-  }
-  return cachedCap;
-}
-
-/** Synthesize the stack with captions ON layered on packaging (ON) and ad-markers (ON) — deepest compose. */
-let cachedCapAdmPkg: { template: Template; annotations: Annotations } | undefined;
-function synthCaptionsAdmPkg(): { template: Template; annotations: Annotations } {
-  if (!cachedCapAdmPkg) {
-    const app = new cdk.App({
-      context: { email: 'ci@example.com', captionsProfile: 'ON', adMarkersProfile: 'ON', packagingProfile: 'ON' },
-    });
-    const stack = new VideoOnDemand(app, 'VideoOnDemandCapAdmPkg');
-    cdk.Aspects.of(stack).add(new AwsSolutionsChecks({ verbose: true }));
-    cachedCapAdmPkg = { template: Template.fromStack(stack), annotations: Annotations.fromStack(stack) };
-  }
-  return cachedCapAdmPkg;
-}
-
-let cachedThumb: { template: Template; annotations: Annotations } | undefined;
-function synthThumbnails(): { template: Template; annotations: Annotations } {
-  if (!cachedThumb) {
-    const app = new cdk.App({ context: { email: 'ci@example.com', thumbnailsProfile: 'ON' } });
-    const stack = new VideoOnDemand(app, 'VideoOnDemandThumb');
-    cdk.Aspects.of(stack).add(new AwsSolutionsChecks({ verbose: true }));
-    cachedThumb = { template: Template.fromStack(stack), annotations: Annotations.fromStack(stack) };
-  }
-  return cachedThumb;
-}
+// Memoized synths per context (shared helper: cdk-nag aspect applied as `bin/vod.ts` does). thumbnailsProfile
+// defaults ON (see context.ts); `synth()` sets it OFF so it stays the "pure default core, nothing on" baseline
+// the many OFF/default describe blocks below compare against. The invariants every combination must keep (0
+// Lambda, no bucket-notification custom resource, a clean cdk-nag gate) are in invariants.test.ts.
+const synth = () => synthWith({ thumbnailsProfile: 'OFF' });
+const synthOn = () => synthWith({ packagingProfile: 'ON' });
+const synthAdMarkers = () => synthWith({ adMarkersProfile: 'ON' });
+const synthAdMarkersPkg = () => synthWith({ adMarkersProfile: 'ON', packagingProfile: 'ON' });
+const synthPerFrameMetrics = () => synthWith({ perFrameMetrics: 'ON' });
+const synthCaptions = () => synthWith({ captionsProfile: 'ON' });
+const synthCaptionsAdmPkg = () => synthWith({ captionsProfile: 'ON', adMarkersProfile: 'ON', packagingProfile: 'ON' });
+const synthThumbnails = () => synthWith({ thumbnailsProfile: 'ON' });
 
 /** Recursively remove every `Comment` key (doc-only fields may legitimately carry `${...}` text). */
 function stripComments(node: unknown): unknown {
@@ -193,14 +94,6 @@ function stateMachineResources(template: Template): Record<string, { Properties:
 // Resource inventory / guardrails.
 // -------------------------------------------------------------------------------------------------
 describe('VideoOnDemand stack — resource inventory', () => {
-  test('is near-zero-Lambda: exactly 0 AWS::Lambda::Function resources', () => {
-    // Hard guardrail (blueprint §0). All orchestration uses native Step Functions integrations.
-    // CloudFrontToS3 is used with insertHttpSecurityHeaders:false over an SSE-S3 (no CMK) existing
-    // bucket, and the source bucket's EventBridge notification is set via the L1 escape hatch, so
-    // NO BucketNotifications / OAC-key-updater / header-injection helper Lambda is synthesized.
-    synth().template.resourceCountIs('AWS::Lambda::Function', 0);
-  });
-
   test('has exactly 3 S3 buckets (source, destination, logs — CloudFrontToS3 adds none)', () => {
     synth().template.resourceCountIs('AWS::S3::Bucket', 3);
   });
@@ -245,8 +138,7 @@ describe('VideoOnDemand stack — resource inventory', () => {
           type.includes('MediaPackage') ||
           type.startsWith('AWS::MediaConvert::'),
       );
-    // v6 shipped Custom::MediaConvertEndPoint / Custom::MediaConvertTemplates / MediaPackageVod;
-    // v7 replaces them with the MediaConvert construct + native integrations (zero custom resources).
+    // No MediaConvert endpoint/template custom resources or MediaPackage: native integrations only.
     expect(offenders).toEqual([]);
   });
 });
@@ -467,7 +359,7 @@ describe('VideoOnDemand stack — CloudFront delivery', () => {
     template.resourceCountIs('AWS::CloudFront::ResponseHeadersPolicy', 0);
   });
 
-  // geo-restriction + WAF are off by default (the GA delivery path).
+  // geo-restriction + WAF are off by default (the default delivery path).
   test('by default the distribution has no WebACLId and no geo restriction (WAF off)', () => {
     const { template } = synth();
     template.hasResourceProperties(
@@ -481,14 +373,11 @@ describe('VideoOnDemand stack — CloudFront delivery', () => {
     );
     // The WAF WebACL is never in the main stack (it lives in the separate us-east-1 stack).
     template.resourceCountIs('AWS::WAFv2::WebACL', 0);
-    template.resourceCountIs('AWS::Lambda::Function', 0);
   });
 
   test('associates a WebACLId when wafWebAclArn is set (WAF on)', () => {
     const arn = 'arn:aws:wafv2:us-east-1:123456789012:global/webacl/streaming/abc';
-    const app = new cdk.App({ context: { email: 'ci@example.com', wafWebAclArn: arn } });
-    const stack = new VideoOnDemand(app, 'VideoOnDemandWaf');
-    Template.fromStack(stack).hasResourceProperties(
+    synthWith({ wafWebAclArn: arn }).template.hasResourceProperties(
       'AWS::CloudFront::Distribution',
       Match.objectLike({ DistributionConfig: Match.objectLike({ WebACLId: arn }) }),
     );
@@ -503,12 +392,11 @@ describe('VideoOnDemand stack — CloudFront delivery', () => {
     );
   });
 
-  test('domainName + certificateArn serve a custom domain with a TLSv1.2_2021 minimum and a clean nag gate', () => {
+  // Its clean nag gate (CFR4 satisfied, not suppressed, once a custom certificate enforces TLS 1.2) is in
+  // invariants.test.ts.
+  test('domainName + certificateArn serve a custom domain with a TLSv1.2_2021 minimum', () => {
     const certificateArn = 'arn:aws:acm:us-east-1:123456789012:certificate/11111111-2222-3333-4444-555555555555';
-    const app = new cdk.App({ context: { email: 'ci@example.com', domainName: 'video.example.com', certificateArn } });
-    const stack = new VideoOnDemand(app, 'VideoOnDemandDomain');
-    cdk.Aspects.of(stack).add(new AwsSolutionsChecks({ verbose: true }));
-    Template.fromStack(stack).hasResourceProperties(
+    synthWith({ domainName: 'video.example.com', certificateArn }).template.hasResourceProperties(
       'AWS::CloudFront::Distribution',
       Match.objectLike({
         DistributionConfig: Match.objectLike({
@@ -521,21 +409,18 @@ describe('VideoOnDemand stack — CloudFront delivery', () => {
         }),
       }),
     );
-    // CFR4 is satisfied (not suppressed) once a custom certificate enforces TLS 1.2.
-    const findings = Annotations.fromStack(stack).findError('*', Match.stringLikeRegexp('AwsSolutions-.*'));
-    expect(findings.map((e) => JSON.stringify(e.entry.data))).toEqual([]);
   });
 });
 
 // -------------------------------------------------------------------------------------------------
-// ASL substitution wiring + structural splice (blueprint risk #2 / #3 guard).
+// ASL substitution wiring + structural splice.
 // -------------------------------------------------------------------------------------------------
 describe('VideoOnDemand stack — ASL substitution wiring', () => {
   test('every state machine resolves all of its DefinitionString tokens via DefinitionSubstitutions', () => {
     // The state machines use the native CloudFormation `DefinitionSubstitutions` property, so each
     // registered `${KEY}` legitimately remains in `DefinitionString` and is resolved by
-    // CloudFormation at deploy time. This asserts the meaningful invariant behind the blueprint's
-    // "no literal ${ remains" test plan item: NO UNRESOLVED token survives — every `${KEY}` outside
+    // CloudFormation at deploy time. This asserts the meaningful invariant behind
+    // "no literal ${ remains": NO UNRESOLVED token survives — every `${KEY}` outside
     // a Comment field is backed by an entry in DefinitionSubstitutions.
     const sms = stateMachineResources(synth().template);
     for (const sm of Object.values(sms)) {
@@ -578,9 +463,9 @@ describe('VideoOnDemand stack — ASL substitution wiring', () => {
 });
 
 // -------------------------------------------------------------------------------------------------
-// Packaging overlay (packagingProfile=ON): two-job REMUX_ALL.
+// Packaging feature flag (packagingProfile=ON): two-job REMUX_ALL.
 // -------------------------------------------------------------------------------------------------
-describe('VideoOnDemand stack — packaging overlay (OFF vs ON)', () => {
+describe('VideoOnDemand stack — packaging feature flag (OFF vs ON)', () => {
   const processDef = (t: Template): string => {
     const proc = Object.values(stateMachineResources(t)).find(
       (r) => stateMachineNameSuffix(r.Properties) === '-process',
@@ -608,27 +493,20 @@ describe('VideoOnDemand stack — packaging overlay (OFF vs ON)', () => {
     expect(def).not.toContain('Encryption'); // every format ships clear
   });
 
-  test('ON: adds the 4th (intermediate) bucket, keeps 0 Lambda, registers INTERMEDIATE_BUCKET', () => {
+  test('ON: adds the 4th (intermediate) bucket and registers INTERMEDIATE_BUCKET', () => {
     const { template } = synthOn();
     template.resourceCountIs('AWS::S3::Bucket', 4);
-    // No auto-delete / no bucket-notification helper Lambda on the intermediate bucket.
-    template.resourceCountIs('AWS::Lambda::Function', 0);
     const proc = Object.values(stateMachineResources(template)).find(
       (r) => stateMachineNameSuffix(r.Properties) === '-process',
     );
     expect(Object.keys(proc!.Properties.DefinitionSubstitutions)).toContain('INTERMEDIATE_BUCKET');
   });
-
-  test('ON: cdk-nag has zero unsuppressed AwsSolutions-* errors', () => {
-    const errors = synthOn().annotations.findError('*', Match.stringLikeRegexp('AwsSolutions-.*'));
-    expect(errors.map((e) => JSON.stringify(e.entry.data))).toEqual([]);
-  });
 });
 
 // -------------------------------------------------------------------------------------------------
-// SCTE-35 ad-markers overlay (adMarkersProfile=ON): ESAM sidecar read + Process branch.
+// SCTE-35 ad-markers feature flag (adMarkersProfile=ON): ESAM sidecar read + Process branch.
 // -------------------------------------------------------------------------------------------------
-describe('VideoOnDemand stack — ad-markers ESAM overlay (adMarkersProfile=ON)', () => {
+describe('VideoOnDemand stack — ad-markers ESAM feature flag (adMarkersProfile=ON)', () => {
   const defOf = (t: Template, suffix: string): string => {
     const sm = Object.values(stateMachineResources(t)).find(
       (r) => stateMachineNameSuffix(r.Properties) === suffix,
@@ -660,10 +538,6 @@ describe('VideoOnDemand stack — ad-markers ESAM overlay (adMarkersProfile=ON)'
     expect(def).toContain('SignalProcessingNotification');
   });
 
-  test('ON: keeps the zero-Lambda invariant', () => {
-    synthAdMarkers().template.resourceCountIs('AWS::Lambda::Function', 0);
-  });
-
   test('ON: the Orchestrator role is granted scoped s3:GetObject for the sidecar read', () => {
     synthAdMarkers().template.hasResourceProperties(
       'AWS::IAM::Policy',
@@ -690,30 +564,18 @@ describe('VideoOnDemand stack — ad-markers ESAM overlay (adMarkersProfile=ON)'
     );
   });
 
-  test('ON: cdk-nag has zero unsuppressed AwsSolutions-* errors AND warnings', () => {
-    const { annotations } = synthAdMarkers();
-    const errors = annotations.findError('*', Match.stringLikeRegexp('AwsSolutions-.*'));
-    const warnings = annotations.findWarning('*', Match.stringLikeRegexp('AwsSolutions-.*'));
-    expect(errors.map((e) => JSON.stringify(e.entry.data))).toEqual([]);
-    expect(warnings.map((w) => JSON.stringify(w.entry.data))).toEqual([]);
-  });
-
-  test('ON + packaging: composes with REMUX_ALL (ESAM ladder job1 -> the single Package DRM job2, both JSONata variant lookups), 0 Lambda, nag-clean', () => {
-    const { template, annotations } = synthAdMarkersPkg();
-    const def = defOf(template, '-process');
+  test('ON + packaging: composes with REMUX_ALL (ESAM ladder job1 -> the single Package DRM job2, both JSONata variant lookups)', () => {
+    const def = defOf(synthAdMarkersPkg().template, '-process');
     expect(def).not.toContain('Package DRM (Ad Markers)');
     expect(def).toContain('REMUX_ALL');
     expect(def).toContain('esamEnabled');
-    template.resourceCountIs('AWS::Lambda::Function', 0);
-    const errors = annotations.findError('*', Match.stringLikeRegexp('AwsSolutions-.*'));
-    expect(errors.map((e) => JSON.stringify(e.entry.data))).toEqual([]);
   });
 });
 
 // -------------------------------------------------------------------------------------------------
-// Per-frame quality metrics overlay (perFrameMetrics=ON): synth-time splice + Load Job Config toggle.
+// Per-frame quality metrics feature flag (perFrameMetrics=ON): synth-time splice + Load Job Config toggle.
 // -------------------------------------------------------------------------------------------------
-describe('VideoOnDemand stack — per-frame metrics overlay (perFrameMetrics=ON)', () => {
+describe('VideoOnDemand stack — per-frame metrics feature flag (perFrameMetrics=ON)', () => {
   const defOf = (t: Template, suffix: string): string => {
     const sm = Object.values(stateMachineResources(t)).find(
       (r) => stateMachineNameSuffix(r.Properties) === suffix,
@@ -726,28 +588,19 @@ describe('VideoOnDemand stack — per-frame metrics overlay (perFrameMetrics=ON)
     expect(defOf(synth().template, '-orchestrator')).not.toContain('perFrameMetrics');
   });
 
-  test('ON: the Process encode outputs carry PerFrameMetrics; keeps the zero-Lambda invariant', () => {
+  test('ON: the Process encode outputs carry PerFrameMetrics', () => {
     const def = defOf(synthPerFrameMetrics().template, '-process');
     expect(def).toContain('PerFrameMetrics');
     expect(def).toContain('VMAF');
-    synthPerFrameMetrics().template.resourceCountIs('AWS::Lambda::Function', 0);
   });
 
   test('ON: the Orchestrator surfaces the toggle in Load Job Config (perFrameMetrics)', () => {
     const def = defOf(synthPerFrameMetrics().template, '-orchestrator');
     expect(def).toContain('perFrameMetrics');
   });
-
-  test('ON: cdk-nag has zero unsuppressed AwsSolutions-* errors AND warnings', () => {
-    const { annotations } = synthPerFrameMetrics();
-    const errors = annotations.findError('*', Match.stringLikeRegexp('AwsSolutions-.*'));
-    const warnings = annotations.findWarning('*', Match.stringLikeRegexp('AwsSolutions-.*'));
-    expect(errors.map((e) => JSON.stringify(e.entry.data))).toEqual([]);
-    expect(warnings.map((w) => JSON.stringify(w.entry.data))).toEqual([]);
-  });
 });
 
-describe('VideoOnDemand stack — thumbnails overlay (thumbnailsProfile=ON)', () => {
+describe('VideoOnDemand stack — thumbnails feature flag (thumbnailsProfile=ON)', () => {
   const defOf = (t: Template, suffix: string): string => {
     const sm = Object.values(stateMachineResources(t)).find(
       (r) => stateMachineNameSuffix(r.Properties) === suffix,
@@ -760,36 +613,24 @@ describe('VideoOnDemand stack — thumbnails overlay (thumbnailsProfile=ON)', ()
   });
 
   test('true default (no thumbnailsProfile context at all): FRAME_CAPTURE + thumbnail records ARE present', () => {
-    const app = new cdk.App({ context: { email: 'ci@example.com' } });
-    const stack = new VideoOnDemand(app, 'VideoOnDemandTrueDefault');
-    const def = defOf(Template.fromStack(stack), '-process');
+    const def = defOf(synthWith({}).template, '-process');
     expect(def).toContain('FRAME_CAPTURE');
     expect(def).toContain('thumbnailsPrefix');
     expect(def).toContain('posterUrl');
-    Template.fromStack(stack).resourceCountIs('AWS::Lambda::Function', 0);
   });
 
-  test('ON: the Process definition adds a FRAME_CAPTURE group + thumbnail records; keeps the zero-Lambda invariant', () => {
+  test('ON: the Process definition adds a FRAME_CAPTURE group + thumbnail records', () => {
     const def = defOf(synthThumbnails().template, '-process');
     expect(def).toContain('FRAME_CAPTURE');
     expect(def).toContain('thumbnailsPrefix');
     expect(def).toContain('posterUrl');
-    synthThumbnails().template.resourceCountIs('AWS::Lambda::Function', 0);
-  });
-
-  test('ON: cdk-nag has zero unsuppressed AwsSolutions-* errors AND warnings', () => {
-    const { annotations } = synthThumbnails();
-    const errors = annotations.findError('*', Match.stringLikeRegexp('AwsSolutions-.*'));
-    const warnings = annotations.findWarning('*', Match.stringLikeRegexp('AwsSolutions-.*'));
-    expect(errors.map((e) => JSON.stringify(e.entry.data))).toEqual([]);
-    expect(warnings.map((w) => JSON.stringify(w.entry.data))).toEqual([]);
   });
 });
 
 // -------------------------------------------------------------------------------------------------
-// Captions overlay (captionsProfile=ON): WebVTT/IMSC caption tracks from a <source>.vtt sidecar.
+// Captions feature flag (captionsProfile=ON): WebVTT/IMSC caption tracks from a <source>.vtt sidecar.
 // -------------------------------------------------------------------------------------------------
-describe('VideoOnDemand stack — captions overlay (captionsProfile=ON)', () => {
+describe('VideoOnDemand stack — captions feature flag (captionsProfile=ON)', () => {
   const defOf = (t: Template, suffix: string): string => {
     const sm = Object.values(stateMachineResources(t)).find(
       (r) => stateMachineNameSuffix(r.Properties) === suffix,
@@ -821,10 +662,6 @@ describe('VideoOnDemand stack — captions overlay (captionsProfile=ON)', () => 
     expect(def).toContain('WEBVTT');
   });
 
-  test('ON: keeps the zero-Lambda invariant', () => {
-    synthCaptions().template.resourceCountIs('AWS::Lambda::Function', 0);
-  });
-
   test('ON: the EventBridge rule also excludes the .vtt caption sidecar (with .esam.xml + .json)', () => {
     synthCaptions().template.hasResourceProperties(
       'AWS::Events::Rule',
@@ -838,44 +675,10 @@ describe('VideoOnDemand stack — captions overlay (captionsProfile=ON)', () => 
     );
   });
 
-  test('ON: cdk-nag has zero unsuppressed AwsSolutions-* errors AND warnings', () => {
-    const { annotations } = synthCaptions();
-    const errors = annotations.findError('*', Match.stringLikeRegexp('AwsSolutions-.*'));
-    const warnings = annotations.findWarning('*', Match.stringLikeRegexp('AwsSolutions-.*'));
-    expect(errors.map((e) => JSON.stringify(e.entry.data))).toEqual([]);
-    expect(warnings.map((w) => JSON.stringify(w.entry.data))).toEqual([]);
-  });
-
-  test('ON + ad-markers + packaging: the deepest compose keeps 0 Lambda and is nag-clean', () => {
-    const { template, annotations } = synthCaptionsAdmPkg();
-    const def = defOf(template, '-process');
+  test('ON + ad-markers + packaging: the deepest compose embeds the combined variant on Package DRM', () => {
+    const def = defOf(synthCaptionsAdmPkg().template, '-process');
     expect(def).not.toContain('Encode SD (Ad Markers) (Captions)');
     expect(def).toContain("'both'"); // the combined esam+captions variant key, embedded on Package DRM (job2).
     expect(def).toContain('REMUX_ALL');
-    template.resourceCountIs('AWS::Lambda::Function', 0);
-    const errors = annotations.findError('*', Match.stringLikeRegexp('AwsSolutions-.*'));
-    expect(errors.map((e) => JSON.stringify(e.entry.data))).toEqual([]);
-  });
-});
-
-// -------------------------------------------------------------------------------------------------
-// cdk-nag gate.
-// -------------------------------------------------------------------------------------------------
-describe('VideoOnDemand stack — cdk-nag', () => {
-  test('has zero unsuppressed AwsSolutions-* errors', () => {
-    const errors = synth().annotations.findError(
-      '*',
-      Match.stringLikeRegexp('AwsSolutions-.*'),
-    );
-    const messages = errors.map((e) => JSON.stringify(e.entry.data));
-    expect(messages).toEqual([]);
-  });
-
-  test('has zero unsuppressed AwsSolutions-* warnings', () => {
-    const warnings = synth().annotations.findWarning(
-      '*',
-      Match.stringLikeRegexp('AwsSolutions-.*'),
-    );
-    expect(warnings.map((w) => JSON.stringify(w.entry.data))).toEqual([]);
   });
 });

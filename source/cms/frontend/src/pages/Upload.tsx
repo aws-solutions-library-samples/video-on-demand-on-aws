@@ -30,7 +30,10 @@ import {
 import FileDropzone, { useFilesDragging } from '@cloudscape-design/components/file-dropzone';
 import { uploadData } from 'aws-amplify/storage';
 import { useExtensions } from '../context/ExtensionsContext';
+import { useCapabilities } from '../context/CapabilitiesContext';
 
+// Every suffix here must start a workflow at every level: keep it a subset of VIDEO_SUFFIXES
+// (source/core/lib/constructs/workflow-shared.ts), the level 1 and opt-in level 2 trigger allowlist.
 const ACCEPT = '.mp4,.mov,.m4v,.ts,.mxf,.webm,video/*';
 const ALLOWED_EXT = /\.(mp4|mov|m4v|ts|mxf|webm)$/i;
 const MAX_BYTES = 5 * 1024 * 1024 * 1024; // 5 GB client guard
@@ -76,6 +79,7 @@ function formatBytes(bytes: number): string {
 
 export default function Upload() {
   const extensions = useExtensions();
+  const caps = useCapabilities();
   const navigate = useNavigate();
   const [files, setFiles] = useState<File[]>([]);
   const [uploading, setUploading] = useState(false);
@@ -85,10 +89,14 @@ export default function Upload() {
   const [error, setError] = useState<string | undefined>();
   // Optional per-asset metadata + sidecars (single-file uploads only — Title/ESAM/VTT are per-asset).
   const [title, setTitle] = useState('');
-  const [adMarkers, setAdMarkers] = useState(false);
+  const [adMarkersChecked, setAdMarkers] = useState(false);
   const [esamXml, setEsamXml] = useState(DEFAULT_ESAM_XML);
-  const [captions, setCaptions] = useState(false);
+  const [captionsChecked, setCaptions] = useState(false);
   const [captionFiles, setCaptionFiles] = useState<File[]>([]);
+  // A sidecar input shows only when the core stack has its feature flag on; when it is off the toggle
+  // counts as off, so the metadata sidecar writes the flag false and no sidecar is uploaded.
+  const adMarkers = caps.adMarkers && adMarkersChecked;
+  const captions = caps.captions && captionsChecked;
 
   const { areFilesDragging } = useFilesDragging();
 
@@ -140,8 +148,6 @@ export default function Upload() {
             title: title.trim() || null,
             adMarkers,
             captions,
-            automatedCaptions: false,
-            verticalCrop: false,
           };
           await uploadData({
             path: ({ identityId }) => `uploads/${identityId}/${file.name}.json`,
@@ -321,7 +327,7 @@ export default function Upload() {
               <SpaceBetween size="l">
                 {multiFile && (
                   <Alert type="info">
-                    Metadata applies to a single video. Stage one file to add a title, ad markers or captions.
+                    Metadata applies to a single video. Stage one file to add a title{caps.adMarkers || caps.captions ? ' or feature sidecars' : ''}.
                   </Alert>
                 )}
                 <FormField label="Title" description="Friendly asset title, saved to the metadata sidecar (<video>.json).">
@@ -332,9 +338,11 @@ export default function Upload() {
                     placeholder="e.g. Acme Launch Keynote"
                   />
                 </FormField>
-                <Toggle disabled={multiFile} checked={adMarkers} onChange={({ detail }) => setAdMarkers(detail.checked)}>
-                  Ad markers (SCTE-35 ESAM)
-                </Toggle>
+                {caps.adMarkers && (
+                  <Toggle disabled={multiFile} checked={adMarkers} onChange={({ detail }) => setAdMarkers(detail.checked)}>
+                    Ad markers (SCTE-35 ESAM)
+                  </Toggle>
+                )}
                 {adMarkers && !multiFile && (
                   <FormField
                     label="ESAM SCC XML"
@@ -349,9 +357,11 @@ export default function Upload() {
                     />
                   </FormField>
                 )}
-                <Toggle disabled={multiFile} checked={captions} onChange={({ detail }) => setCaptions(detail.checked)}>
-                  Captions (WebVTT)
-                </Toggle>
+                {caps.captions && (
+                  <Toggle disabled={multiFile} checked={captions} onChange={({ detail }) => setCaptions(detail.checked)}>
+                    Captions (WebVTT)
+                  </Toggle>
+                )}
                 {captions && !multiFile && (
                   <FormField label="Caption file (.vtt)" description="Uploaded as <video>.vtt — WebVTT on HLS/CMAF, IMSC on DASH.">
                     <FileUpload

@@ -4,13 +4,13 @@
 import { TopNavigation } from '@cloudscape-design/components';
 import { useAuthenticator } from '@aws-amplify/ui-react';
 import { useNavigate } from 'react-router-dom';
-import { useColorScheme } from '../hooks/useColorScheme';
+import { useColorMode } from '../context/ColorModeContext';
 import { APP_NAME } from '../theme/tokens';
 
 /** Sticky top bar (matched by AppLayout headerSelector="#top-nav"): brand, color-mode toggle, user menu. */
 export default function TopNav() {
   const navigate = useNavigate();
-  const { dark, toggle } = useColorScheme();
+  const { dark, toggle } = useColorMode();
   const { user, signOut } = useAuthenticator((ctx) => [ctx.user]);
   const loginId = user?.signInDetails?.loginId ?? user?.username ?? 'operator';
 

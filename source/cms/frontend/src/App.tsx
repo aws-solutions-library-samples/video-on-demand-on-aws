@@ -1,10 +1,10 @@
 /*
  * Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved. Apache-2.0.
  *
- * App shell — the prototype's Cloudscape layout: a dark-mode-aware,
- * Cognito-gated (split SignInPage), router-driven shell (TopNav + SideNavigation + AppLayout + Outlet).
+ * App shell: a dark-mode-aware, Cognito-gated (split SignInPage), router-driven Cloudscape shell
+ * (TopNav + SideNavigation + AppLayout + Outlet).
  * Provider order: ColorModeProvider -> Amplify ThemeProvider(authTheme, colorMode) -> Authenticator.Provider
- * -> AuthGate -> BrowserRouter -> Routes. Cloudscape-native only (no Tailwind design-system).
+ * -> AuthGate -> ExtensionsProvider -> CapabilitiesProvider -> BrowserRouter -> Routes.
  */
 import { Authenticator, ThemeProvider, type Theme } from '@aws-amplify/ui-react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
@@ -18,29 +18,21 @@ import Upload from './pages/Upload';
 import Settings from './pages/Settings';
 import DocsMetadata from './pages/DocsMetadata';
 import DocsStateMachines from './pages/DocsStateMachines';
+import DocsArchitecture from './pages/DocsArchitecture';
 import AuthGate from './components/SignInPage';
 import { ExtensionsProvider, useExtensions } from './context/ExtensionsContext';
+import { CapabilitiesProvider } from './context/CapabilitiesContext';
 
-// Retokened login card so the Amplify Authenticator matches the AWS console palette.
-const authTheme: Theme = {
-  name: 'vod-cms-auth',
-  tokens: {
-    colors: {
-      brand: {
-        primary: {
-          '80': { value: '#ff9900' },
-          '90': { value: '#ec7211' },
-          '100': { value: '#232f3e' },
-        },
-      },
-    },
-  },
-};
+// The Authenticator's colours come from Cloudscape's tokens in auth-styles.css (scoped to .signin); this
+// theme only carries the color mode, so Amplify's own defaults never show through.
+const authTheme: Theme = { name: 'vod-cms-auth' };
 
 function AuthenticatedApp() {
   return (
     <ExtensionsProvider>
-      <AppRoutes />
+      <CapabilitiesProvider>
+        <AppRoutes />
+      </CapabilitiesProvider>
     </ExtensionsProvider>
   );
 }
@@ -58,6 +50,7 @@ function AppRoutes() {
           <Route path="assets/:guid" element={<AssetDetail />} />
           <Route path="upload" element={<Upload />} />
           <Route path="settings" element={<Settings />} />
+          <Route path="docs/architecture" element={<DocsArchitecture />} />
           <Route path="docs/metadata" element={<DocsMetadata />} />
           <Route path="docs/state-machines" element={<DocsStateMachines />} />
           {extensions.flatMap((ext) => ext.routes ?? []).map((r) => (

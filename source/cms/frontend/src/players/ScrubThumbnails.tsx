@@ -3,15 +3,15 @@
  *
  * Hover-preview scrub timeline rendered below a player's <video>. The native <video controls> seek bar
  * can't host a preview, so this is a supplementary strip: hover shows the nearest FRAME_CAPTURE thumbnail
- * (from the thumbnails overlay) for that timecode; click seeks the video. Frontend-only — reuses the
+ * (from the thumbnails feature flag) for that timecode; click seeks the video. Frontend-only — reuses the
  * per-asset JPEGs at `<thumbnailsPrefix>frame.<7-digit>.jpg` (one every INTERVAL_SECONDS).
  */
 import { type MouseEvent as ReactMouseEvent, type RefObject, useEffect, useRef, useState } from 'react';
 import { formatTimecode } from '../lib/adMarkers';
 
-/** Capture cadence — MUST match the pipeline FRAME_CAPTURE_DEFAULTS.framerateDenominator (source/core/lib/asl.ts). */
+/** Capture cadence — MUST match FRAME_CAPTURE_DEFAULTS.framerateDenominator (source/core/lib/feature-flags/thumbnails.ts). */
 const INTERVAL_SECONDS = 5;
-/** MediaConvert FRAME_CAPTURE MaxCaptures — the last frame index is MAX_CAPTURES - 1. */
+/** MUST match FRAME_CAPTURE_DEFAULTS.maxCaptures (same file); the last frame index is MAX_CAPTURES - 1. */
 const MAX_CAPTURES = 500;
 
 const frameUrl = (prefix: string, index: number): string => `${prefix}frame.${String(index).padStart(7, '0')}.jpg`;
@@ -19,10 +19,9 @@ const frameUrl = (prefix: string, index: number): string => `${prefix}frame.${St
 interface Props {
   videoRef: RefObject<HTMLVideoElement>;
   prefix: string;
-  intervalSeconds?: number;
 }
 
-export default function ScrubThumbnails({ videoRef, prefix, intervalSeconds = INTERVAL_SECONDS }: Props) {
+export default function ScrubThumbnails({ videoRef, prefix }: Props) {
   const trackRef = useRef<HTMLDivElement>(null);
   const [duration, setDuration] = useState(0);
   const [hover, setHover] = useState<{ x: number; t: number; url: string } | null>(null);
@@ -42,7 +41,7 @@ export default function ScrubThumbnails({ videoRef, prefix, intervalSeconds = IN
 
   if (duration <= 0) return null; // no scrub until the video's duration is known
 
-  const maxIndex = Math.min(Math.floor(duration / intervalSeconds), MAX_CAPTURES - 1);
+  const maxIndex = Math.min(Math.floor(duration / INTERVAL_SECONDS), MAX_CAPTURES - 1);
 
   const onMove = (e: ReactMouseEvent<HTMLDivElement>) => {
     const el = trackRef.current;
@@ -50,7 +49,7 @@ export default function ScrubThumbnails({ videoRef, prefix, intervalSeconds = IN
     const rect = el.getBoundingClientRect();
     const x = Math.max(0, Math.min(rect.width, e.clientX - rect.left));
     const t = rect.width ? (x / rect.width) * duration : 0;
-    const index = Math.max(0, Math.min(maxIndex, Math.round(t / intervalSeconds)));
+    const index = Math.max(0, Math.min(maxIndex, Math.round(t / INTERVAL_SECONDS)));
     setHover({ x, t, url: frameUrl(prefix, index) });
   };
 

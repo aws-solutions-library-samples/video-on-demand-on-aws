@@ -16,12 +16,24 @@ import {
   Table,
   TextFilter,
 } from '@cloudscape-design/components';
-import { DEFAULT_PAGE_SIZE, fetchAssets } from '../lib/api';
+import { ApiUnreachableError, DEFAULT_PAGE_SIZE, fetchAssets } from '../lib/api';
 import { statusType } from '../lib/status';
 import type { Asset } from '../types';
+import { useCapabilities } from '../context/CapabilitiesContext';
 
 /** Last path segment of an S3 key (e.g. `uploads/<id>/vertical.mov` -> `vertical.mov`). */
 const baseName = (key: string): string => key.split('/').pop() || key;
+
+/** Operator-facing text for a failed asset-list load. */
+function describeLoadError(e: unknown): string {
+  if (e instanceof ApiUnreachableError) {
+    const local = /^https?:\/\/(localhost|127\.0\.0\.1)(:|$)/.test(e.origin);
+    return local
+      ? `${e.message} The API only accepts browser requests from the origins it was deployed with. To run the CMS locally, deploy the CMS stack with CMS_ENVIRONMENT=dev (allows http://localhost:5174), or use the deployed CMS URL.`
+      : `${e.message} Check your network connection and try again.`;
+  }
+  return e instanceof Error ? e.message : String(e);
+}
 
 const THUMB_STYLE: CSSProperties = { width: 96, height: 54, borderRadius: 4, background: '#232f3e', objectFit: 'cover', display: 'block' };
 
@@ -48,6 +60,7 @@ function Thumb({ posterUrl, href, onOpen }: { posterUrl?: string | null; href?: 
 
 export default function Assets() {
   const navigate = useNavigate();
+  const caps = useCapabilities();
   // `?status=Error` is the side nav's "Needs attention" view: the same table, filtered to failed assets.
   const [searchParams] = useSearchParams();
   const statusFilter = searchParams.get('status') ?? undefined;
@@ -88,7 +101,7 @@ export default function Assets() {
         });
         setOpenEnd(Boolean(nextToken));
       })
-      .catch((e) => setError(String(e)))
+      .catch((e) => setError(describeLoadError(e)))
       .finally(() => setLoading(false));
   };
 
@@ -204,10 +217,33 @@ export default function Assets() {
           },
           { id: 'tier', header: 'Tier', cell: (a) => a.encodingProfile ?? '-' },
           { id: 'started', header: 'Started', cell: (a) => a.startTime ?? '-' },
-          { id: 'ads', header: 'Ad breaks', cell: (a) => (a.hasAdBreaks ? 'Yes' : '-') },
+          // Shown while the core stack has ad markers on, or while a listed asset (made earlier) has ad breaks.
+          ...(caps.adMarkers || assets.some((a) => a.hasAdBreaks) ? [{ id: 'ads', header: 'Ad breaks', cell: (a: Asset) => (a.hasAdBreaks ? 'Yes' : '-') }] : []),
           { id: 'guid', header: 'GUID', cell: (a) => a.guid ?? '-' },
         ]}
-        empty={<Box textAlign="center">No assets found</Box>}
+        empty={
+          filter || statusFilter ? (
+            <Box textAlign="center" color="inherit">
+              <b>{needsAttention && !filter ? 'No failed assets' : 'No matching assets'}</b>
+              <Box variant="p" color="inherit">
+                {needsAttention && !filter ? 'Every asset processed successfully.' : 'No assets match this filter.'}
+              </Box>
+            </Box>
+          ) : (
+            <Box textAlign="center" color="inherit">
+              <SpaceBetween size="xs">
+                <b>No assets yet</b>
+                <Box variant="p" color="inherit">
+                  Nothing has been uploaded to this stack. Upload a source video to start the ingest, transcode and
+                  publish workflow; it appears here as soon as processing starts.
+                </Box>
+                <Button variant="primary" iconName="upload" onClick={() => navigate('/upload')}>
+                  Upload media
+                </Button>
+              </SpaceBetween>
+            </Box>
+          )
+        }
       />
     </ContentLayout>
   );

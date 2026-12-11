@@ -37,9 +37,9 @@ import { parseEsamAvails, formatTimecode } from '../lib/adMarkers';
 import type { Asset } from '../types';
 
 /**
- * Build a Step Functions console deep link to a specific execution from its ARN. The Ingest/Process/
- * Publish stage runs are child executions nested inside this orchestrator execution, so this single
- * link reaches all four state machines for the asset. Region is read from the ARN
+ * Build a Step Functions console deep link to the asset's workflow execution from its ARN (the transcode
+ * execution at level 1; at level 2+ the Orchestrator, whose Ingest/Process/Publish child executions are
+ * reachable from it). Region is read from the ARN
  * (arn:aws:states:<region>:<acct>:execution:...).
  */
 function sfnExecutionUrl(arn?: string | null): string | null {
@@ -77,7 +77,7 @@ export default function AssetDetail() {
     try {
       await redriveAsset(guid);
       setConfirmRedrive(false);
-      setNotice({ type: 'success', text: 'Re-drive started. The asset is reprocessing from Ingest; refresh to follow its status.' });
+      setNotice({ type: 'success', text: 'Re-drive started. The asset is reprocessing from the beginning; refresh to follow its status.' });
       load();
     } catch (e) {
       setNotice({ type: 'error', text: `Re-drive failed: ${String(e)}` });
@@ -87,7 +87,7 @@ export default function AssetDetail() {
   }
 
   // CMAF-HLS URL: prefer the server-recorded value (Publish stage persists cmafUrl); fall back to the
-  // derived /cmaf sibling for assets packaged before it was recorded. Undefined for GA flat assets.
+  // derived /cmaf sibling for assets packaged before it was recorded. Undefined for flat (packaging OFF) assets.
   const cmafUrl = asset ? asset.cmafUrl ?? deriveStreamUrls(asset).cmafUrl : undefined;
 
   // Ad avails parsed from the persisted ESAM SCC XML (the source of truth for SCTE-35 markers).
@@ -295,7 +295,7 @@ export default function AssetDetail() {
                   <Container
                     fitHeight
                     header={
-                      <Header variant="h2" description="Ingest, Process and Publish runs nest inside this orchestrator execution.">
+                      <Header variant="h2" description="The per-asset workflow execution; at level 2+ the Ingest, Process and Publish runs nest inside it.">
                         Workflow
                       </Header>
                     }
@@ -307,7 +307,7 @@ export default function AssetDetail() {
                           label: 'Step Functions execution',
                           value: execUrl ? (
                             <Link external href={execUrl}>
-                              View orchestrator execution in the Step Functions console
+                              View workflow execution in the Step Functions console
                             </Link>
                           ) : (
                             '-'
@@ -359,7 +359,7 @@ export default function AssetDetail() {
         <SpaceBetween size="m">
           <Box>
             This clears the failed record for <Box variant="strong">{asset?.srcVideo ?? guid}</Box> and starts a new
-            transcode of the current source object from the beginning (Ingest → Process → Publish).
+            transcode of the current source object from the beginning.
           </Box>
           <Box color="text-status-inactive">
             A new MediaConvert job runs and incurs transcode cost. Only do this once the cause of the failure has been

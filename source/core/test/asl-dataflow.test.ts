@@ -59,7 +59,7 @@ describe('ASL data-flow: toggles are read from $.config, not loose top-level fie
     expect(states['Tag Source'].Parameters.Tagging.TagSet[0]['Value.$']).toBe('$.config.archiveSource');
   });
 
-  test('process carries the config block forward to Publish (Build Playback URLs whitelist)', () => {
+  test('process carries the config block forward to Publish (Build Playback URLs allowlist)', () => {
     const states = JSON.parse(fs.readFileSync(path.join(SM_DIR, 'process.asl.json'), 'utf-8')).States;
     expect(states['Build Playback URLs'].Parameters['config.$']).toBe('$.config');
   });

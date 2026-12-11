@@ -1,9 +1,9 @@
 name: CI
 
-# Validation-only CI: install the npm workspaces once, build + unit-test every package, and run
-# `cdk synth` (which runs the AwsSolutionsChecks cdk-nag aspect) for the core CDK app.
-# No AWS credentials and no deploy - this workflow only proves the packages compile,
-# tests pass, and synth stays clean of nag findings.
+# Validation-only CI: install the npm workspaces, build, lint and unit-test every package, and run
+# `cdk synth` (which runs the AwsSolutionsChecks cdk-nag aspect) for every CDK app. No AWS credentials
+# and no deploy. This is the gate every pull request, including Dependabot's, must pass before it can
+# merge; mark the `CI result` check as required in branch protection.
 #
 # All packages (source/contract, source/core, source/cms/*) are npm workspaces sharing the
 # root package-lock.json, so there is a single install and `--workspaces` fans out build/test.
@@ -32,7 +32,7 @@ jobs:
       contents: read
     steps:
       - name: Harden runner
-        uses: step-security/harden-runner@cb605e52c26070c328afc4562f0b4ada7618a84e # v2.10.4
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit
           disable-sudo: true
@@ -60,6 +60,9 @@ jobs:
       - name: Unit tests
         run: npm test
 
+      - name: Deploy-script tests (configure.sh, level preflight, deploy.sh --mode; stub aws, no AWS calls)
+        run: bash scripts/lib/wizard.test.sh
+
       - name: Companion modules (separate workspaces root)
         working-directory: source/modules
         run: npm ci && npm run build && npm test
@@ -67,7 +70,7 @@ jobs:
   # CDK synth gate, per CDK app: synth must succeed AND stay clean of cdk-nag (AwsSolutionsChecks)
   # findings. cdk-nag emits error-level annotations for unsuppressed findings, which make `cdk synth`
   # exit non-zero - so a clean synth is the nag gate. scripts/synth-matrix.sh synthesizes each app
-  # across its context matrix (every overlay combination for the core stack) with placeholder inputs.
+  # across its context matrix (every feature flag combination for the core stack) with placeholder inputs.
   synth:
     name: CDK synth + cdk-nag gate (${{ matrix.app }})
     runs-on: ubuntu-latest
@@ -82,7 +85,7 @@ jobs:
           - source/modules/waf
     steps:
       - name: Harden runner
-        uses: step-security/harden-runner@cb605e52c26070c328afc4562f0b4ada7618a84e # v2.10.4
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit
           disable-sudo: true
@@ -109,3 +112,20 @@ jobs:
         env:
           APP: ${{ matrix.app }}
         run: scripts/synth-matrix.sh "$APP" "$RUNNER_TEMP/templates"
+
+  # One stable check name to mark as required in branch protection, so the required check does not
+  # change when the job matrix does.
+  result:
+    name: CI result
+    if: always()
+    needs: [test, synth]
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Fail if any job failed
+        env:
+          TEST: ${{ needs.test.result }}
+          SYNTH: ${{ needs.synth.result }}
+        run: |
+          echo "test=$TEST synth=$SYNTH"
+          [ "$TEST" = success ] && [ "$SYNTH" = success ]

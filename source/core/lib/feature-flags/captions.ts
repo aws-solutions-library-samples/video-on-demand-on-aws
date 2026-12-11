@@ -12,7 +12,7 @@
  *********************************************************************************************************************/
 
 /**
- * Captions/subtitles overlay (`captionsProfile=ON`): the input CaptionSelector + per-group caption outputs,
+ * Captions/subtitles feature flag (`captionsProfile=ON`): the input CaptionSelector + per-group caption outputs,
  * the JSONata runtime flag expression, and the Orchestrator `Read Caption Sidecar` state.
  */
 
@@ -21,7 +21,7 @@ import { CaptionsInjection, JsonObject } from './types';
 
 /**
  * The caption `SourceFile` s3:// URI, derived from the per-execution source identity. Uniform for job1
- * (GA CMAF / ladder, whose FileInput is the source video) and — should the job2-direct fallback be used —
+ * (default CMAF / ladder, whose FileInput is the source video) and — should the job2-direct fallback be used —
  * for job2 too, because $.srcBucket/$.srcVideo are in scope in every Process state, so the selector
  * always points at the ABSOLUTE source-bucket sidecar, never the (intermediate) ladder input.
  */
@@ -89,7 +89,7 @@ export function captionSidecarReadState(next: string): JsonObject {
   return {
     Type: 'Task',
     Comment:
-      'Captions overlay: detect the per-asset <source>.vtt caption sidecar (a HEAD — the body is not needed; MediaConvert reads the file itself by URI in Process). On success set $.config.captions.captionsEnabled=true so Process adds caption tracks; a missing sidecar (NoSuchKey/NotFound) is a graceful skip (Process Captions? Default = no captions). Any other S3 error routes to Set Ingest Error. NOTE: the exact S3 SDK error names + headObject support are a live-verification item.',
+      'Captions feature flag: detect the per-asset <source>.vtt caption sidecar (a HEAD, since the body is not needed; MediaConvert reads the file itself by URI in Process). On success set $.config.captions.captionsEnabled=true so Process adds caption tracks; a missing sidecar (NoSuchKey/NotFound) is a graceful skip (Process Captions? Default = no captions). Any other S3 error routes to Set Ingest Error.',
     Resource: 'arn:aws:states:::aws-sdk:s3:headObject',
     Parameters: {
       'Bucket.$': '$.srcBucket',

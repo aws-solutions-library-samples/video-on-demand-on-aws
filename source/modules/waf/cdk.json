@@ -1,8 +1,3 @@
 {
-  "app": "npx ts-node bin/waf.ts",
-  "context": {
-    "aws-cdk:enableDiffNoFail": "true",
-    "@aws-cdk/core:stackRelativeExports": "true",
-    "@aws-cdk/aws-s3:serverAccessLogsUseBucketPolicy": true
-  }
+  "app": "npx ts-node bin/waf.ts"
 }

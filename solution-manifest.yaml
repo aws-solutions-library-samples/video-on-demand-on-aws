@@ -1,8 +1,3 @@
 id: SO9674
 name: video-on-demand-on-aws
-version: v7.0.0
-cloudformation_templates:
-  - template: video-on-demand-on-aws.template
-    main_template: true
-build_environment:
-  build_image: "aws/codebuild/standard:7.0"
+version: v7.3.0

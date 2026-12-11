@@ -19,8 +19,7 @@
  * The SNS topic and SQS queue are consumed by the workflow ASL through `definitionSubstitutions`
  * (`${SNS_TOPIC_ARN}` / `${SQS_QUEUE_URL}`); the Publish state machine publishes success and
  * error notifications to the topic and (when enabled) the results to the queue via native Step
- * Functions integrations — replacing the v6 `sns-notification` / `sqs-publish` / `error-handler`
- * Lambdas.
+ * Functions integrations (no Lambda).
  *
  * The three state machines do not exist when Notifications is instantiated (Workflow is built
  * last, after it can read this construct's `topic`/`queue`), so the observability baseline is
@@ -42,14 +41,13 @@ import { NagSuppressions } from 'cdk-nag';
 
 import { INotificationsConstruct, NotificationsConstructProps } from './interfaces';
 
-/** Shared queue tuning (mirrors the v6 results/DLQ queues). */
+/** Shared queue tuning for the results queue and its DLQ. */
 const QUEUE_VISIBILITY_TIMEOUT = cdk.Duration.seconds(120);
 const QUEUE_DATA_KEY_REUSE = cdk.Duration.seconds(300);
 
 export class NotificationsConstruct extends Construct implements INotificationsConstruct {
   public readonly topic: sns.Topic;
   public readonly queue: sqs.Queue;
-  public readonly queueArn: string;
   public readonly queueUrl: string;
 
   /** Guard so the orchestrator cannot wire the observability baseline twice. */
@@ -82,8 +80,7 @@ export class NotificationsConstruct extends Construct implements INotificationsC
     /**
      * SNS notification topic. Encrypted with the customer-managed key above (satisfies
      * AwsSolutions-SNS2) and requires publishers to use SSL (AwsSolutions-SNS3). The email from
-     * the validated context is subscribed at deploy time (replaces the v6 `AdminEmail`
-     * parameter + `input-validate` wiring).
+     * the validated context is subscribed at deploy time.
      */
     this.topic = new sns.Topic(this, 'Topic', {
       displayName: `${cdk.Aws.STACK_NAME}-Notifications`,
@@ -123,7 +120,6 @@ export class NotificationsConstruct extends Construct implements INotificationsC
       enforceSSL: true,
     });
 
-    this.queueArn = this.queue.queueArn;
     this.queueUrl = this.queue.queueUrl;
   }
 
@@ -164,6 +160,27 @@ export class NotificationsConstruct extends Construct implements INotificationsC
       });
       alarm.addAlarmAction(alarmAction);
 
+      // The entry machine (first: the level 1 transcode or the level 2 Orchestrator) also alarms on
+      // timed-out, throttled and aborted executions; child-stage timeouts surface as its failures.
+      if (stateMachine === stateMachines[0]) {
+        const extra: [string, cloudwatch.IMetric, string][] = [
+          ['ExecutionsTimedOut', stateMachine.metricTimedOut({ period: cdk.Duration.minutes(5), statistic: cloudwatch.Stats.SUM }), 'timed out'],
+          ['ExecutionThrottled', stateMachine.metricThrottled({ period: cdk.Duration.minutes(5), statistic: cloudwatch.Stats.SUM }), 'were throttled'],
+          ['ExecutionsAborted', stateMachine.metricAborted({ period: cdk.Duration.minutes(5), statistic: cloudwatch.Stats.SUM }), 'were aborted'],
+        ];
+        for (const [metricName, metric, what] of extra) {
+          new cloudwatch.Alarm(this, `${label}${metricName}Alarm`, {
+            alarmName: `${cdk.Aws.STACK_NAME}-${label}-${metricName}`,
+            alarmDescription: `One or more executions of the ${label} state machine ${what}.`,
+            metric,
+            threshold: 1,
+            evaluationPeriods: 1,
+            comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
+            treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+          }).addAlarmAction(alarmAction);
+        }
+      }
+
       executionWidgets.push(new cloudwatch.GraphWidget({
         title: `${label} executions`,
         width: 8,
@@ -187,5 +204,24 @@ export class NotificationsConstruct extends Construct implements INotificationsC
     });
     dashboard.addWidgets(...executionWidgets);
     dashboard.addWidgets(...durationWidgets);
+  }
+
+  /**
+   * Alarm (-> the SNS topic) when an upload fails to start a workflow: any message on the trigger rule's
+   * dead-letter queue means EventBridge could not start the state machine after its retries.
+   */
+  public addTriggerDlqAlarm(dlq: sqs.IQueue): void {
+    new cloudwatch.Alarm(this, 'TriggerDlqNotEmptyAlarm', {
+      alarmName: `${cdk.Aws.STACK_NAME}-TriggerDlqNotEmpty`,
+      alarmDescription: 'An upload failed to start a workflow: the trigger rule dead-letter queue has messages.',
+      metric: dlq.metricApproximateNumberOfMessagesVisible({
+        period: cdk.Duration.minutes(5),
+        statistic: cloudwatch.Stats.MAXIMUM,
+      }),
+      threshold: 1,
+      evaluationPeriods: 1,
+      comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
+      treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+    }).addAlarmAction(new cloudwatchActions.SnsAction(this.topic));
   }
 }

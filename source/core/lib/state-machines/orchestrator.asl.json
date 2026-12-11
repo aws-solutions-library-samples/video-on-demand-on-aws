@@ -30,7 +30,7 @@
     },
     "Record Started": {
       "Type": "Task",
-      "Comment": "Create the DynamoDB job record up front with the native integration (no Lambda). guid is the partition key; srcBucket + startTime populate the srcBucket-startTime-index GSI carried from v6. orchestratorExecutionArn lets a console/frontend resolve the single per-asset execution. Idempotency: the put is CONDITIONAL on attribute_not_exists(guid) so only the first delivery of a given key+versionId creates the item; a duplicate delivery (same deterministic guid) fails the condition and is caught to Duplicate Skipped, short-circuiting BEFORE any MediaConvert encode. grantTablePut already grants dynamodb:PutItem; a conditional put needs no extra IAM.",
+      "Comment": "Create the DynamoDB job record up front with the native integration (no Lambda). guid is the partition key; srcBucket + startTime populate the srcBucket-startTime-index GSI. orchestratorExecutionArn lets a console/frontend resolve the single per-asset execution. Idempotency: the put is CONDITIONAL on attribute_not_exists(guid) so only the first delivery of a given key+versionId creates the item; a duplicate delivery (same deterministic guid) fails the condition and is caught to Duplicate Skipped, short-circuiting BEFORE any MediaConvert encode. grantTablePut already grants dynamodb:PutItem; a conditional put needs no extra IAM.",
       "Resource": "arn:aws:states:::dynamodb:putItem",
       "TimeoutSeconds": 15,
       "Parameters": {
@@ -239,7 +239,7 @@
     },
     "Notify Failure": {
       "Type": "Task",
-      "Comment": "The one workflow error notification (native SNS publish, replaces the v6 error-handler Lambda and the per-stage failure notifications). Always fires on the failure path, regardless of enableSns.",
+      "Comment": "The one workflow error notification (native SNS publish). Always fires on the failure path, regardless of enableSns.",
       "Resource": "arn:aws:states:::sns:publish",
       "TimeoutSeconds": 15,
       "Parameters": {

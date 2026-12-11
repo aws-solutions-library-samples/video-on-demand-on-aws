@@ -11,7 +11,7 @@
 import { useMemo } from 'react';
 import ReactECharts from 'echarts-for-react';
 import type { EChartsOption } from 'echarts';
-import { useColorScheme } from '../hooks/useColorScheme';
+import { useColorMode } from '../context/ColorModeContext';
 
 export interface MetricSeries {
   title: string;
@@ -22,7 +22,7 @@ export interface MetricSeries {
 const PALETTE = ['#688ae8', '#c33d69', '#2ea597', '#8456ce', '#e07941', '#3759ce', '#962249', '#096f64', '#6237a7', '#a2531d'];
 
 export default function MetricLineChart({ metric, series }: { metric: string; series: MetricSeries[] }) {
-  const { dark } = useColorScheme();
+  const { dark } = useColorMode();
 
   const option = useMemo<EChartsOption>(() => {
     const fg = dark ? '#d1d5db' : '#000716';

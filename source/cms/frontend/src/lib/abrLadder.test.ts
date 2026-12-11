@@ -2,7 +2,7 @@
  * Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved. Apache-2.0.
  */
 import { describe, expect, it } from 'vitest';
-import { mergeActualBitrates, parseHlsMaster, type LadderRung } from './abrLadder';
+import { mergeActualBitrates, parseHlsMultivariant, type LadderRung } from './abrLadder';
 
 const rung = (peakBps: number, avgBps: number): LadderRung => ({
   resolution: `${peakBps}x0`,
@@ -42,9 +42,9 @@ describe('mergeActualBitrates', () => {
   });
 });
 
-describe('parseHlsMaster', () => {
+describe('parseHlsMultivariant', () => {
   it('parses rungs sorted by peak bitrate desc, skipping audio-only variants', () => {
-    const master = [
+    const multivariant = [
       '#EXTM3U',
       '#EXT-X-STREAM-INF:BANDWIDTH=3880856,AVERAGE-BANDWIDTH=2232416,CODECS="avc1.640020,mp4a.40.2",RESOLUTION=1280x720,FRAME-RATE=50.000,AUDIO="a"',
       'index_cmaf_video_2.m3u8',
@@ -52,7 +52,7 @@ describe('parseHlsMaster', () => {
       'index_cmaf_video_0.m3u8',
       '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",URI="index_cmaf_audio.m3u8"',
     ].join('\n');
-    const rungs = parseHlsMaster(master);
+    const rungs = parseHlsMultivariant(multivariant);
     expect(rungs.map((r) => r.resolution)).toEqual(['1920x1080', '1280x720']);
     expect(rungs[0]).toMatchObject({ peakBps: 7292365, avgBps: 4135930, codecs: 'H.264, AAC', frameRate: 50 });
   });

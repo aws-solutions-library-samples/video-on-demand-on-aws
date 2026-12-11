@@ -7,7 +7,7 @@ import type { JsonObject } from './types';
 
 /**
  * Per-asset metadata sidecar (`<source>.json`, schema `vod-asset-metadata/1`, written by the operator CMS).
- * When a sidecar overlay (captions / ad markers) is ON, the Orchestrator reads it before the sidecar reads
+ * When a sidecar feature flag (captions / ad markers) is ON, the Orchestrator reads it before the sidecar reads
  * (raw body into `$.assetMetaRead.body`), so the per-asset toggles decide whether a sidecar is used. Without
  * this, a stale `<source>.vtt` / `<source>.esam.xml` left by an earlier upload of the same key would be
  * picked up by a later upload that turned the feature off.
@@ -29,7 +29,7 @@ export function assetMetadataReadState(next: string): JsonObject {
   return {
     Type: 'Task',
     Comment:
-      'Sidecar overlays: read the per-asset metadata sidecar (<source>.json, written by the operator CMS) as raw text into $.assetMetaRead.body so its captions/adMarkers flags gate the sidecar reads that follow (a flag set to false skips that sidecar even if a stale file from an earlier upload of the same key exists). A missing .json (NoSuchKey) is a graceful skip: the sidecar reads fall back to file presence. Any other S3 error routes to Set Ingest Error.',
+      'Sidecar feature flags: read the per-asset metadata sidecar (<source>.json, written by the operator CMS) as raw text into $.assetMetaRead.body so its captions/adMarkers flags gate the sidecar reads that follow (a flag set to false skips that sidecar even if a stale file from an earlier upload of the same key exists). A missing .json (NoSuchKey) is a graceful skip: the sidecar reads fall back to file presence. Any other S3 error routes to Set Ingest Error.',
     Resource: 'arn:aws:states:::aws-sdk:s3:getObject',
     Parameters: {
       'Bucket.$': '$.srcBucket',
@@ -74,7 +74,7 @@ export function sidecarGateState(flag: 'captions' | 'adMarkers', readState: stri
   return {
     Type: 'Choice',
     QueryLanguage: 'JSONata',
-    Comment: `Sidecar overlays: skip ${readState} when the asset metadata sets ${flag}=false (the operator turned it off for this upload); otherwise read the sidecar as before.`,
+    Comment: `Sidecar feature flags: skip ${readState} when the asset metadata sets ${flag}=false (the operator turned it off for this upload); otherwise read the sidecar as before.`,
     Choices: [
       {
         Condition: `{% $exists(${body}) and $contains(${body}, /"${flag}"\\s*:\\s*false/) %}`,

@@ -2,7 +2,7 @@
  * Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved. Apache-2.0.
  *
  * Poster override: browse every scrub-bar thumbnail (FRAME_CAPTURE JPEG) the thumbnailsProfile
- * overlay generated for an asset and pick one to replace the default poster (the pipeline's first
+ * feature flag generated for an asset and pick one to replace the default poster (the pipeline's first
  * capture). Lazily loaded on first expand, same pattern as QualityMetricsPanel — nothing is fetched
  * until the section is opened. Selecting a frame is a two-step action (click to select, then "Set as
  * poster" to save) so a stray click never silently changes the poster.

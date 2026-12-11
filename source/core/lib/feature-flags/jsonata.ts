@@ -23,11 +23,11 @@ import { JsonObject } from './types';
  * JSONata variant-lookup sentinels (see {@link JobSettingsOptions.jsonata} and
  * {@link lookupSettingsExpr}).
  *
- * The captions/ad-markers overlays used to implement graceful-skip by cloning whole Choice/Pass/Task
+ * The captions/ad-markers feature flags used to implement graceful-skip by cloning whole Choice/Pass/Task
  * states per feature combination (`Ad Markers?`/`Captions?` gates + up to 4 `Choose Tier`/`Tier {T}`/
  * `Encode {T}` clones). Instead, a single Encode/Package-DRM Task now carries ALL the Settings variants
  * it might need and picks one at runtime via a JSONata `$lookup(variants, keyExpr)` expression in its
- * `Arguments.Settings` (see {@link applyCaptionsAndAdMarkersOverlays}).
+ * `Arguments.Settings` (see {@link applyCaptionsAndAdMarkersFeatureFlags}).
  *
  * The wrinkle: `buildJobSettings` needs to embed a handful of genuinely PER-EXECUTION dynamic values
  * (`FileInput`, each output group's `Destination`, the caption `SourceFile`, the ESAM `SccXml`) inside

@@ -11,7 +11,7 @@
  *  and limitations under the License.                                                                                *
  *********************************************************************************************************************/
 
-/** REMUX_ALL multi-format packaging overlay (`packagingProfile=ON`): the `Package DRM` job2 injection. */
+/** REMUX_ALL multi-format packaging feature flag (`packagingProfile=ON`): the `Package DRM` job2 injection. */
 
 import { VodContext } from '../context';
 import { buildJobSettings } from '../job-settings';
@@ -23,12 +23,12 @@ export const PACKAGE_GROUP_SUBPATHS: Readonly<Record<string, string>> = {
   'CMAF-HLS': 'cmaf/index',
   DASH: 'dash/index',
 };
-/** The REMUX_ALL job2 input: the tier ladder's multivariant master in the intermediate bucket. */
+/** The REMUX_ALL job2 input: the tier ladder's multivariant playlist in the intermediate bucket. */
 export const PACKAGE_INPUT_REF = "States.Format('s3://${INTERMEDIATE_BUCKET}/{}/stream.m3u8', $.guid)";
 
 /** The `Package DRM` Task comment (an extension that protects the outputs may replace it). */
 export const PACKAGE_JOB_COMMENT =
-  'Packaging overlay JOB2: REMUX_ALL passthrough of the tier TS-HLS ladder (input VideoSelector left AUTO, so all mezzanine renditions pass through) into three delivery formats under <guid>/{hls,cmaf,dash}/ (HLS/TS, CMAF-HLS, DASH).';
+  'Packaging feature flag JOB2: REMUX_ALL passthrough of the tier TS-HLS ladder (input VideoSelector left AUTO, so all mezzanine renditions pass through) into three delivery formats under <guid>/{hls,cmaf,dash}/ (HLS/TS, CMAF-HLS, DASH).';
 
 /** Per-format labels in the packaging success-notification summary (fixed width, so the URLs line up). */
 export interface PackageOutputLabels {
@@ -59,7 +59,7 @@ export function packageOutputsSummary(labels: PackageOutputLabels): string {
 }
 
 /**
- * Inject the packaging overlay into the Process ASL (mutating `states` in place). Each tier encode
+ * Inject the packaging feature flag into the Process ASL (mutating `states` in place). Each tier encode
  * (`Encode SD|HD|UHD`) already produces that tier's TS-HLS Automated-ABR ladder in the intermediate
  * bucket (the job1 mezzanine — spliced by {@link composeProcessAsl}); here they are re-pointed at a
  * single `Package DRM` job2: a REMUX_ALL passthrough whose input `VideoSelector` is left AUTO, so it
@@ -67,13 +67,13 @@ export function packageOutputsSummary(labels: PackageOutputLabels): string {
  * out to three delivery formats under `<guid>/{hls,cmaf,dash}/`. `Package DRM` is a
  * clone of `Encode SD` (same createJob.sync shape, Role/Queue/Tags/Retry/Catch, incl. the SolutionId=SO9674
  * tag the Process role's tag-scoped GetJob/CancelJob requires), retargeted via `buildJobSettings('package')`.
- * The GA `Choose Tier` routing is left intact — the tier now selects the mezzanine ladder — so no
+ * The default `Choose Tier` routing is left intact — the tier now selects the mezzanine ladder — so no
  * always-true arm is added.
  */
 export function injectPackagingStates(states: JsonObject, context: VodContext): void {
   const encodeSd = states['Encode SD'] as JsonObject | undefined;
   if (!encodeSd) {
-    throw new Error("Process ASL is missing 'Encode SD' for the packaging overlay.");
+    throw new Error("Process ASL is missing 'Encode SD' for the packaging feature flag.");
   }
   // Clone the tier encode shape BEFORE re-pointing the tier states below.
   const packageDrm = JSON.parse(JSON.stringify(encodeSd)) as JsonObject;
@@ -84,7 +84,7 @@ export function injectPackagingStates(states: JsonObject, context: VodContext): 
   for (const { state } of ENCODE_STATE_TIERS) {
     const encodeState = states[state] as JsonObject | undefined;
     if (!encodeState) {
-      throw new Error(`Process ASL is missing the '${state}' state for the packaging overlay.`);
+      throw new Error(`Process ASL is missing the '${state}' state for the packaging feature flag.`);
     }
     encodeState.ResultPath = '$.ladderOutput';
     encodeState.Next = 'Package DRM';
@@ -120,7 +120,7 @@ export function injectPackagingStates(states: JsonObject, context: VodContext): 
 
   // Persist the CMAF-HLS URL to the DynamoDB item so the operator console can show it alongside HLS/DASH.
   // The on-disk Record Job UpdateExpression only records hlsUrl/dashUrl (the single-job CMAF core has no
-  // separate CMAF deliverable); the packaging overlay adds cmafUrl here (mirrors the per-frame-metrics
+  // separate CMAF deliverable); the packaging feature flag adds cmafUrl here (mirrors the per-frame-metrics
   // splice). OFF stays byte-identical.
   const recordJob = states['Record Job'] as JsonObject | undefined;
   const recordParams = recordJob?.Parameters as JsonObject | undefined;

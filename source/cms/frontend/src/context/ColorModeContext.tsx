@@ -4,7 +4,6 @@
  * Dark-mode engine (Cloudscape-native). Dark-first, persisted to localStorage. On change it flips
  * Cloudscape's global mode via applyMode(). The Amplify login card follows through ThemeProvider's
  * `colorMode` prop (wired in App.tsx), so one toggle drives both the login screen and the app.
- * NB: intentionally does NOT pull in the prototype's separate Tailwind design-system setTheme().
  */
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { applyMode, Mode } from '@cloudscape-design/global-styles';
@@ -22,7 +21,7 @@ function initialDark(): boolean {
   const stored = typeof localStorage !== 'undefined' ? localStorage.getItem(COLOR_MODE_KEY) : null;
   if (stored === 'light') return false;
   if (stored === 'dark') return true;
-  return true; // dark-first default (matches the prototype)
+  return true; // dark-first default
 }
 
 export function ColorModeProvider({ children }: { children: ReactNode }) {

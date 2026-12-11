@@ -2,9 +2,9 @@
  * Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved. Apache-2.0.
  *
  * Documentation > Metadata: operator reference for the per-asset metadata + feature sidecars produced by
- * the Upload page (<source>.json / .esam.xml / .vtt). Static content — no API calls.
+ * the Upload page (<source>.json / .esam.xml / .vtt). The Feature status table follows the core stack's
+ * published capabilities (useCapabilities).
  */
-import { type ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Box,
@@ -16,6 +16,7 @@ import {
   StatusIndicator,
   Table,
 } from '@cloudscape-design/components';
+import { useCapabilities } from '../context/CapabilitiesContext';
 
 interface FieldRow {
   field: string;
@@ -28,8 +29,6 @@ const SCHEMA_ROWS: FieldRow[] = [
   { field: 'title', type: 'string | null', desc: 'Operator-supplied friendly title. Null when left blank.' },
   { field: 'adMarkers', type: 'boolean', desc: 'True when a SCTE-35 ESAM sidecar (<video>.esam.xml) was attached. False makes the pipeline ignore any .esam.xml at that key.' },
   { field: 'captions', type: 'boolean', desc: 'True when a WebVTT caption sidecar (<video>.vtt) was attached. False makes the pipeline ignore any .vtt at that key.' },
-  { field: 'automatedCaptions', type: 'boolean', desc: 'Reserved — always false today (Amazon Transcribe not yet wired).' },
-  { field: 'verticalCrop', type: 'boolean', desc: 'Reserved — always false today (ML auto-reframe not yet wired).' },
 ];
 
 interface SidecarRow {
@@ -45,17 +44,19 @@ const SIDECAR_ROWS: SidecarRow[] = [
 
 interface FeatureRow {
   feature: string;
-  status: ReactNode;
+  /** The feature flag that enables it on the core stack (level 3). */
+  flag: string;
+  on: boolean;
   notes: string;
 }
 
-const FEATURE_ROWS: FeatureRow[] = [
-  { feature: 'Ad markers (SCTE-35 ESAM)', status: <StatusIndicator type="success">Available</StatusIndicator>, notes: 'Attach ESAM XML on Upload; markers land in the HLS manifest + in-band (CMAF/DASH).' },
-  { feature: 'Captions (WebVTT)', status: <StatusIndicator type="success">Available</StatusIndicator>, notes: 'Attach a .vtt on Upload; caption tracks are added to the delivery manifests.' },
-];
-
 export default function DocsMetadata() {
   const navigate = useNavigate();
+  const caps = useCapabilities();
+  const featureRows: FeatureRow[] = [
+    { feature: 'Ad markers (SCTE-35 ESAM)', flag: 'adMarkersProfile', on: caps.adMarkers, notes: 'Attach ESAM XML on Upload; markers land in the HLS manifest + in-band (CMAF/DASH).' },
+    { feature: 'Captions (WebVTT)', flag: 'captionsProfile', on: caps.captions, notes: 'Attach a .vtt on Upload; caption tracks are added to the delivery manifests.' },
+  ];
   return (
     <ContentLayout
       header={
@@ -104,13 +105,22 @@ export default function DocsMetadata() {
           />
         </Container>
 
-        <Container header={<Header variant="h2">Feature status</Header>}>
+        <Container header={<Header variant="h2" description="On this core stack.">Feature status</Header>}>
           <Table<FeatureRow>
             variant="embedded"
-            items={FEATURE_ROWS}
+            items={featureRows}
             columnDefinitions={[
               { id: 'feature', header: 'Feature', cell: (r) => r.feature },
-              { id: 'status', header: 'Status', cell: (r) => r.status },
+              {
+                id: 'status',
+                header: 'Status',
+                cell: (r) =>
+                  r.on ? (
+                    <StatusIndicator type="success">On</StatusIndicator>
+                  ) : (
+                    <StatusIndicator type="stopped">Off (enable {r.flag}, level 3)</StatusIndicator>
+                  ),
+              },
               { id: 'notes', header: 'Notes', cell: (r) => r.notes },
             ]}
           />

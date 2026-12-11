@@ -12,7 +12,7 @@
  *********************************************************************************************************************/
 
 /**
- * Shared types for the ASL loader/composer (`../asl.ts`), `../job-settings.ts`, and the per-overlay
+ * Shared types for the ASL loader/composer (`../asl.ts`), `../job-settings.ts`, and the per-feature-flag
  * modules in this directory. Imports only types, so every module can depend on it without a cycle.
  * Re-exported from `../asl.ts`, which stays the public entry point.
  */
@@ -26,8 +26,8 @@ export type JsonObject = Record<string, unknown>;
 export type JobTier = 'sd' | 'hd' | 'uhd';
 
 /**
- * A job profile whose template lives under `job-templates/`. Extends the GA tiers with the
- * packaging overlay profiles: the per-tier TS-HLS ABR ladders (`sd-ladder`/`hd-ladder`/`uhd-ladder`,
+ * A job profile whose template lives under `job-templates/`. Extends the default tiers with the
+ * packaging feature flag profiles: the per-tier TS-HLS ABR ladders (`sd-ladder`/`hd-ladder`/`uhd-ladder`,
  * the job1 mezzanine — one per quality tier, Automated ABR to the intermediate bucket) and `package`
  * (job2 REMUX_ALL).
  */
@@ -44,7 +44,7 @@ export type JobProfile = JobTier | 'sd-ladder' | 'hd-ladder' | 'uhd-ladder' | 'p
  *  - HLS/TS (`M3u8Settings`): NO `Scte35Esam` field (Step Functions rejects it); `Scte35Source=PASSTHROUGH`
  *    + the group's `AdMarkers=[ELEMENTAL_SCTE35]` surface the markers in the HLS manifest.
  *
- * Applied to the single GA CMAF encode AND, in the REMUX_ALL overlay, to BOTH the ladder job1 (which
+ * Applied to the single default CMAF encode AND, in the REMUX_ALL feature flag, to BOTH the ladder job1 (which
  * conditions IDR frames) and the passthrough job2 (which writes the SCTE-35 into the delivery manifests —
  * verified live: ESAM on the REMUX_ALL passthrough job emits `#EXT-OATCLS-SCTE35` / `#EXT-X-CUE-OUT`).
  */
@@ -60,7 +60,7 @@ export interface EsamInjection {
  * `SourceSettings.FileSourceSettings.SourceFile` is spliced as a `"SourceFile.$"` intrinsic (exactly like
  * `FileInput.$`) resolving to the sidecar s3:// URI at runtime, and append one caption `Output` per group
  * with the per-format `DestinationType`: WEBVTT for HLS (`M3U8`) + CMAF (`CMFC`), IMSC for DASH (`MPD`).
- * CMAF supports only WEBVTT + IMSC. Applied to the single GA CMAF encode AND, in the REMUX_ALL overlay,
+ * CMAF supports only WEBVTT + IMSC. Applied to the single default CMAF encode AND, in the REMUX_ALL feature flag,
  * to the job2 packaging clone (which sources the sidecar directly — the passthrough does NOT carry a
  * caption rendition through from the ladder).
  */
@@ -69,7 +69,7 @@ export interface CaptionsInjection {
   readonly sourceFileRef: string;
 }
 
-/** Options for {@link buildJobSettings} (defaults reproduce the GA single-job sd/hd/uhd behavior). */
+/** Options for {@link buildJobSettings} (defaults reproduce the default single-job sd/hd/uhd behavior). */
 export interface JobSettingsOptions {
   /** The `FileInput.$` intrinsic value. Default `'$.fileUri'` (the source upload). */
   readonly inputRef?: string;
@@ -82,7 +82,7 @@ export interface JobSettingsOptions {
    * `package` profile). Falls back to {@link destSubPath} for any group not listed.
    */
   readonly groupSubPaths?: Readonly<Record<string, string>>;
-  /** SCTE-35 ad-marker injection (ESAM). Omitted => no markers (byte-identical to the GA templates). */
+  /** SCTE-35 ad-marker injection (ESAM). Omitted => no markers (byte-identical to the default templates). */
   readonly esam?: EsamInjection;
 
   /** WebVTT/IMSC captions from a sidecar. Omitted => no CaptionSelector/CaptionDescriptions (byte-identical). */

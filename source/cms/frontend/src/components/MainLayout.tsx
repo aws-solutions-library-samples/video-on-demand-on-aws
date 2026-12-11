@@ -2,7 +2,7 @@
  * Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved. Apache-2.0.
  *
  * The Cloudscape shell: TopNav above AppLayout (navigation + tools + Outlet). Pages render into the
- * Outlet. Mirrors the edge-prototype-starter MainLayout (Cloudscape-native subset).
+ * Outlet.
  */
 import { useState } from 'react';
 import { AppLayout } from '@cloudscape-design/components';

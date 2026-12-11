@@ -3,7 +3,7 @@
  *
  * Multi-format inline player for the asset detail page. Derives per-format URLs from the asset record
  * and renders a Cloudscape tab per available format (players under ../players).
- * GA layout: DASH + HLS (CMAF). Packaging overlay: DASH + CMAF-HLS + HLS/TS. A UI extension may replace
+ * Default layout (packaging OFF): DASH + HLS (CMAF). Packaging feature flag: DASH + CMAF-HLS + HLS/TS. A UI extension may replace
  * this player (see ../lib/extensions.ts).
  */
 import { useMemo } from 'react';
@@ -24,7 +24,7 @@ function ClearAssetPlayer({ asset, startAt }: AssetPlayerProps) {
   const streams = useMemo(() => deriveStreamUrls(asset), [asset]);
   // Prefer the server-recorded CMAF-HLS URL; fall back to the derived /cmaf sibling for older assets.
   const cmafUrl = asset.cmafUrl ?? streams.cmafUrl;
-  // Poster (first FRAME_CAPTURE JPEG) from the thumbnails overlay; undefined when not generated.
+  // Poster (first FRAME_CAPTURE JPEG) from the thumbnails feature flag; undefined when not generated.
   const poster = asset.posterUrl ?? undefined;
   // CloudFront prefix of the FRAME_CAPTURE JPEGs, for the hover-scrub thumbnails; undefined when absent.
   const thumbnailsPrefix = asset.thumbnailsPrefix ?? undefined;
@@ -37,14 +37,14 @@ function ClearAssetPlayer({ asset, startAt }: AssetPlayerProps) {
     );
   }
 
-  // One tab per format. Labels are mode-aware: the GA core (PACKAGING_PROFILE=OFF) emits a single CMAF
-  // output group, so both tabs are CMAF; the packaging overlay (streams.overlay) delivers distinct
+  // One tab per format. Labels are mode-aware: the default core (PACKAGING_PROFILE=OFF) emits a single CMAF
+  // output group, so both tabs are CMAF; the packaging feature flag (streams.packaged) delivers distinct
   // HLS/TS, DASH and CMAF-HLS formats.
   const tabs: TabsProps.Tab[] = [];
   if (streams.hlsUrl) {
     tabs.push({
       id: 'hls',
-      label: streams.overlay ? 'HLS/TS' : 'HLS (CMAF)',
+      label: streams.packaged ? 'HLS/TS' : 'HLS (CMAF)',
       content: (
         <HlsPlayer url={streams.hlsUrl} ssaiUrl={asset.ssaiHlsUrl ?? undefined} poster={poster} thumbnailsPrefix={thumbnailsPrefix} startAt={startAt} />
       ),
@@ -53,7 +53,7 @@ function ClearAssetPlayer({ asset, startAt }: AssetPlayerProps) {
   if (streams.dashUrl) {
     tabs.push({
       id: 'dash',
-      label: streams.overlay ? 'DASH' : 'DASH (CMAF)',
+      label: streams.packaged ? 'DASH' : 'DASH (CMAF)',
       content: <DashPlayer url={streams.dashUrl} poster={poster} thumbnailsPrefix={thumbnailsPrefix} startAt={startAt} />,
     });
   }
@@ -67,7 +67,7 @@ function ClearAssetPlayer({ asset, startAt }: AssetPlayerProps) {
 
   return (
     <SpaceBetween size="s">
-      <StatusIndicator type="success">{streams.overlay ? 'Packaged streams' : 'CMAF streams'}</StatusIndicator>
+      <StatusIndicator type="success">{streams.packaged ? 'Packaged streams' : 'CMAF streams'}</StatusIndicator>
       <Tabs tabs={tabs} />
     </SpaceBetween>
   );

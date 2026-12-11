@@ -4,7 +4,7 @@
   SPDX-License-Identifier: Apache-2.0
 -->
 <!--
-  SAMPLE ESAM SignalProcessingNotification (SCC XML) for the VOD ad-markers overlay.
+  SAMPLE ESAM SignalProcessingNotification (SCC XML) for the VOD ad-markers feature flag.
 
   HOW TO USE
   1. Copy this file next to your source video in the source S3 bucket, named "SOURCE.esam.xml"

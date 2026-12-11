@@ -33,7 +33,6 @@ fi
 TOTAL_STAGES="${TOTAL_STAGES:-0}"
 _STAGE_INDEX=0
 ENV_FILE="${ENV_FILE:-.env}"
-WRITTEN_ENV=()    # KEYs whose value changed this run
 CHANGED=()        # "KEY|old|new" for each change this run (last change per key wins in the summary)
 WRITTEN_SECRET=() # Secrets Manager secret names created or updated this run
 SKIPPED=()        # things left to do by hand
@@ -174,7 +173,7 @@ write_env() {
   ' "$ENV_FILE" > "$tmp"
   mv "$tmp" "$ENV_FILE"
   [[ "$old" == "$value" ]] && return 0  # only tidied an empty KEY= line
-  WRITTEN_ENV+=("$key"); CHANGED+=("$key|$old|$value")
+  CHANGED+=("$key|$old|$value")
   if [[ -n "$value" ]]; then printf '    %s↳ saved %s=%s%s\n' "$DIM" "$key" "$value" "$RESET"
   else printf '    %s↳ cleared %s%s\n' "$DIM" "$key" "$RESET"; fi
 }
@@ -186,9 +185,11 @@ v_email() {
   case "$1" in *@example.com|*@example.org|*@example.net) echo "that's the example address; enter your own"; return 1 ;; esac
 }
 v_pos_int() { [[ "$1" =~ ^[1-9][0-9]*$ ]] || { echo "a positive whole number"; return 1; }; }
+# 3-67 chars: the DynamoDB table is named after the stack (min 3) and `<stack>-orchestrator` is the longest
+# derived state machine name (max 80). Keep in sync with STACK_NAME_REGEX in source/core/lib/context.ts.
 v_stack_name() {
-  [[ "$1" =~ ^[A-Za-z][A-Za-z0-9-]*$ && ${#1} -le 100 ]] \
-    || { echo "letters, digits and hyphens, starting with a letter (max 100)"; return 1; }
+  [[ "$1" =~ ^[A-Za-z][A-Za-z0-9-]{2,66}$ ]] \
+    || { echo "3-67 letters, digits and hyphens, starting with a letter"; return 1; }
 }
 v_region() { [[ "$1" =~ ^[a-z]{2}(-[a-z]+)+-[0-9]+$ ]] || { echo "a Region code like eu-central-1"; return 1; }; }
 # _each VALIDATOR LIST: run VALIDATOR on each comma-separated entry.
@@ -214,7 +215,6 @@ v_waf_arn() {
 }
 _v_origin() { [[ "$1" == '*' || "$1" =~ ^https?://[^/]+$ ]] || { echo "'$1' must be '*' or http(s)://host[:port] with no path"; return 1; }; }
 v_cors_origins() { _each _v_origin "$1"; }
-v_https_url() { [[ "$1" =~ ^https:// ]] || { echo "must be an https:// URL"; return 1; }; }
 
 # ── Prompts ──────────────────────────────────────────────────────────────────────────────────
 
@@ -259,7 +259,10 @@ ask_value() {
   printf -v "$key" '%s' "$input"
 }
 
-# ask KEY "Prompt": optional free text (kept for extension stages). Shows the current value.
+# Extension-stage API: an installed extension's source/core/extensions/<name>/configure.sh may call ask,
+# ask_default, ask_secret and put_secret (the core stages do not). Keep their signatures stable.
+#
+# ask KEY "Prompt": optional free text. Shows the current value.
 ask() { local p="${2%:}"; ask_value --optional "$1" "${p%[[:space:]]}"; }
 # ask_default KEY "Label" DEFAULT: free text, Enter keeps the current value or DEFAULT.
 ask_default() { if [[ -n "${3:-}" ]]; then ask_value "$1" "$2" "$3"; else ask_value --optional "$1" "$2"; fi; }
@@ -376,8 +379,6 @@ choose() {
   fi
   write_env "$key" "${!key}"
 }
-# ask_choice KEY "Prompt" DEFAULT allowed...: menu over literal values (kept for older callers).
-ask_choice() { choose "$@"; }
 
 # _yesno OUTVAR "Question" DEFAULT(yes|no) [YES_LABEL NO_LABEL] [TAG]: a one-line toggle.
 # y/n answer at once; ←/→ (or ↑/↓, Tab) move; Enter accepts the highlighted answer.

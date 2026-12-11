@@ -30,8 +30,8 @@ export default function HlsPlayer({ url, ssaiUrl, poster, thumbnailsPrefix, star
   const [quality, setQuality] = useState(-1); // -1 = Auto (ABR)
   const [activeAuto, setActiveAuto] = useState(-1);
   const [ssaiOn, setSsaiOn] = useState(false);
-  // MediaTailor SSAI only stitches ads into the HLS/TS rendition (the only one with real
-  // avail markers) and today's ADS is a static example VAST, not real ad decisioning.
+  // MediaTailor SSAI (an optional integration, not in this repository) stitches ads into the HLS/TS
+  // rendition only; the toggle shows only when the API returned an SSAI URL for this asset.
   const effectiveUrl = ssaiOn && ssaiUrl ? ssaiUrl : url;
 
   function load() {
@@ -103,13 +103,14 @@ export default function HlsPlayer({ url, ssaiUrl, poster, thumbnailsPrefix, star
       <video ref={videoRef} controls playsInline poster={poster} style={{ width: '100%', maxHeight: '70vh', background: '#000' }} />
       {thumbnailsPrefix && <ScrubThumbnails videoRef={videoRef} prefix={thumbnailsPrefix} />}
       <QualitySelector levels={levels} value={quality} activeAuto={activeAuto} onChange={selectQuality} />
-      <Toggle checked={ssaiOn} onChange={({ detail }) => setSsaiOn(detail.checked)} disabled={!ssaiUrl}>
-        SSAI Ads (MediaTailor){!ssaiUrl && ' — not available for this asset'}
-      </Toggle>
+      {ssaiUrl && (
+        <Toggle checked={ssaiOn} onChange={({ detail }) => setSsaiOn(detail.checked)}>
+          SSAI Ads (MediaTailor)
+        </Toggle>
+      )}
       {ssaiOn && ssaiUrl && (
         <Box variant="small" color="text-status-inactive">
-          Playing the MediaTailor-stitched manifest. The ad decision server returns a static example ad,
-          not real ad decisioning.
+          Playing the MediaTailor-stitched manifest.
         </Box>
       )}
       <Box>

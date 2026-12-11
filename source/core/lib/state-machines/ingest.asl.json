@@ -36,7 +36,7 @@
     },
     "Probe": {
       "Type": "Task",
-      "Comment": "Read source metadata (resolution, codec, duration) via the MediaConvert Probe API - replaces the v6 MediaInfo Lambda + native binary. Video-track selection and height extraction happen in the Process state machine.",
+      "Comment": "Read source metadata (resolution, codec, duration) via the MediaConvert Probe API. Video-track selection and height extraction happen in the Process state machine.",
       "Resource": "arn:aws:states:::aws-sdk:mediaconvert:probe",
       "TimeoutSeconds": 60,
       "Parameters": {

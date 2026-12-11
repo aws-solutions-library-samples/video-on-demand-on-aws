@@ -1,17 +1,11 @@
 {
   "name": "vod-cms-backend",
-  "version": "7.0.0",
-  "description": "Cognito auth + authenticated API for the VOD operator web app (optional companion stack; not part of the GA transcoding stack).",
+  "version": "7.3.0",
+  "description": "Cognito auth + authenticated API for the VOD operator web app (Operator CMS add-on companion stack; not part of the core stack).",
   "license": "Apache-2.0",
   "private": true,
-  "bin": {
-    "cms": "bin/cms.ts"
-  },
   "scripts": {
-    "build": "tsc",
-    "typecheck": "tsc --noEmit",
-    "synth": "cdk synth",
-    "deploy": "cdk deploy --all --require-approval never",
+    "build": "tsc --noEmit",
     "test": "jest"
   },
   "devDependencies": {
@@ -24,9 +18,10 @@
     "typescript": "^5.9.3"
   },
   "dependencies": {
-    "@vod/contract": "7.0.0",
-    "aws-cdk-lib": "^2.268.0",
+    "@vod/contract": "7.3.0",
+    "aws-cdk-lib": "^2.278.0",
     "cdk-nag": "^2.38.2",
-    "constructs": "^10.3.0"
+    "constructs": "^10.3.0",
+    "dotenv": "^16.6.1"
   }
 }

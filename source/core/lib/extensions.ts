@@ -21,7 +21,7 @@
  * An extension parses and validates its own context keys ({@link CoreExtension.activate}) and, when enabled,
  * contributes through the optional hooks of {@link ActiveExtension}: MediaConvert job settings, the
  * Process/Orchestrator ASL, and CDK resources/grants/substitutions in the core constructs. Each hook runs
- * at the point in the compose pipeline or construct where the core overlays run, so the synthesized
+ * at the point in the compose pipeline or construct where the core feature flags run, so the synthesized
  * template is the same whether a capability is built in or plugged in. Hooks must be stateless across
  * stacks (one parsed context may synthesize several stacks in tests): look resources up by construct id
  * (`node.tryFindChild`) rather than caching them.
@@ -36,7 +36,7 @@ import type { ContextReader } from '@vod/contract';
 
 import type { CoreContext, VodContext } from './context';
 import type { IStorageConstruct } from './constructs/interfaces';
-import type { JobProfile, JobSettingsOptions, JsonObject } from './overlays/types';
+import type { JobProfile, JobSettingsOptions, JsonObject } from './feature-flags/types';
 
 /** Default extensions directory: `source/core/extensions/` (absent in the core distribution). */
 export const EXTENSIONS_DIR = path.join(__dirname, '..', 'extensions');
@@ -94,7 +94,7 @@ export interface ActiveExtension {
   variantReplacements?(site: 'encode' | 'package'): Readonly<Record<string, string>>;
   /** The Process ASL `States`, after the packaging injection and before the sidecar variant lookups. */
   processAsl?(states: JsonObject): void;
-  /** The Orchestrator ASL `States`, before the core sidecar overlays. */
+  /** The Orchestrator ASL `States`, before the core sidecar feature flags. */
   orchestratorAsl?(states: JsonObject): void;
 
   // --- CDK (constructs, grants, substitutions) -----------------------------------------------------------

@@ -2,7 +2,7 @@
  * Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved. Apache-2.0.
  *
  * Adaptive bitrate ladder parser: derives the delivered rungs (resolution / bitrate / codec / frame
- * rate) from an HLS master manifest. The HLS master's #EXT-X-STREAM-INF lines are the only single
+ * rate) from an HLS multivariant playlist. The HLS multivariant playlist's #EXT-X-STREAM-INF lines are the only single
  * source that carries all three together (MediaConvert's job-complete metadata reports resolution
  * only), and CloudFront serves the manifest CORS-open, so the CMS reads it client-side.
  */
@@ -79,10 +79,10 @@ export function formatBitrate(bps: number): string {
 }
 
 /**
- * Parse an HLS master manifest into the video ABR ladder, sorted by peak bitrate desc. Variant streams
+ * Parse an HLS multivariant playlist into the video ABR ladder, sorted by peak bitrate desc. Variant streams
  * without a RESOLUTION (audio-only groups / #EXT-X-MEDIA renditions) are skipped.
  */
-export function parseHlsMaster(text: string): LadderRung[] {
+export function parseHlsMultivariant(text: string): LadderRung[] {
   const rungs: LadderRung[] = [];
   for (const raw of text.split(/\r?\n/)) {
     const line = raw.trim();
@@ -109,7 +109,7 @@ export function parseHlsMaster(text: string): LadderRung[] {
 
 /**
  * Attach the backend's measured video-only bitrates to the manifest-parsed rungs, by position. Both
- * lists are in descending-bitrate order — the HLS master lists renditions highest-first, and the
+ * lists are in descending-bitrate order — the HLS multivariant playlist lists renditions highest-first, and the
  * backend returns them by `index` (N) ascending, N=0 highest (the same rendition-order invariant the
  * pipeline preserves across output groups). They only line up when the counts match, so a length
  * mismatch (or empty `actual`) is treated as "no measured data" and the rungs are returned unchanged

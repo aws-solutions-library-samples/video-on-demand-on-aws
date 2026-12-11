@@ -12,16 +12,16 @@ THIRD PARTY COMPONENTS
 **********************
 
 This software includes third party software subject to the following copyrights. The list covers
-the direct runtime and development dependencies of source/core, source/cms/backend,
-source/cms/frontend, and deployment/cdk-solution-helper (which has no dependencies):
+the direct dependencies declared in this repository's package.json files; their own dependencies
+are under the licenses listed below:
 
 @aws-amplify/ui-react under the Apache-2.0 license.
 @aws-solutions-constructs/aws-cloudfront-s3 under the Apache-2.0 license.
 @cloudscape-design/components under the Apache-2.0 license.
 @cloudscape-design/global-styles under the Apache-2.0 license.
+@eslint/js under the MIT license.
 @types/jest under the MIT license.
 @types/node under the MIT license.
-@types/prettier under the MIT license.
 @types/react under the MIT license.
 @types/react-dom under the MIT license.
 @vitejs/plugin-react under the MIT license.
@@ -34,6 +34,9 @@ dashjs under the BSD-3-Clause license.
 dotenv under the BSD-2-Clause license.
 echarts under the Apache-2.0 license.
 echarts-for-react under the MIT license.
+eslint under the MIT license.
+eslint-plugin-react-hooks under the MIT license.
+globals under the MIT license.
 hls.js under the Apache-2.0 license.
 jest under the MIT license.
 react under the MIT license.
@@ -43,8 +46,17 @@ source-map-support under the MIT license.
 ts-jest under the MIT license.
 ts-node under the MIT license.
 typescript under the Apache-2.0 license.
+typescript-eslint under the MIT license.
 vite under the MIT license.
 vitest under the MIT license.
+
+echarts includes the following notice:
+
+  Apache ECharts
+  Copyright 2017-2026 The Apache Software Foundation
+
+  This product includes software developed at
+  The Apache Software Foundation (https://www.apache.org/).
 
 The operator web app's Lambda functions (source/cms/backend/lambda) use the AWS SDK for JavaScript v3
 provided by the AWS Lambda Node.js runtime; it is not bundled with this software:
@@ -60,30 +72,15 @@ provided by the AWS Lambda Node.js runtime; it is not bundled with this software
 OPEN SOURCE LICENSES
 ********************
 
+0BSD - https://opensource.org/license/0bsd/
 Apache-2.0 - https://www.apache.org/licenses/LICENSE-2.0
 BSD-2-Clause - https://opensource.org/licenses/BSD-2-Clause
 BSD-3-Clause - https://opensource.org/licenses/BSD-3-Clause
 BlueOak-1.0.0 - https://blueoakcouncil.org/license/1.0.0
+CC-BY-4.0 - https://creativecommons.org/licenses/by/4.0/
 ISC - https://www.isc.org/licenses/
 MIT - https://opensource.org/license/mit/
+Python-2.0 - https://docs.python.org/3/license.html
 
-**********************
-LICENSE-SCANNER EXCEPTIONS (reasoned suppressions)
-**********************
-
-The following transitive dependencies are flagged by automated license scanners but require no
-action; each is bundled inside aws-cdk-lib (not a dependency this repo pins or can independently
-swap) and is either dual-licensed with an approved option or under a permissive license the
-scanner's default allowlist doesn't yet recognize:
-
-- case@1.6.3 (via aws-cdk-lib) - dual-licensed "(MIT OR GPL-3.0-or-later)". This repo consumes it
-  under the MIT branch, which a dual license permits by definition, so there is no copyleft
-  obligation. Flagged as GPL by scanners that don't parse SPDX "OR" expressions.
-- minimatch@10.2.5 (via aws-cdk-lib) - BlueOak-1.0.0, a modern OSI-style permissive license
-  (functionally equivalent to MIT/BSD-2-Clause), not yet on some scanners' approved-license list.
-  The dev-only jest tooling also resolves minimatch@10.2.6 (BlueOak-1.0.0) and minimatch@9.0.9
-  (ISC); neither ships in the synthesized template.
-
-Both flagged packages are vendored inside aws-cdk-lib's own dependency tree; forcing a different resolved
-version via npm overrides would risk breaking AWS CDK's internals for no legal benefit and is not
-done here. Track scanner-allowlist updates separately; no code or dependency change is required.
+Where a dependency is dual-licensed (for example case, "MIT OR GPL-3.0-or-later"), it is used under
+the permissive option.

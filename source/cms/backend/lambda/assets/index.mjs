@@ -36,9 +36,8 @@ const VOD_STACK_NAME = process.env.VOD_STACK_NAME;
 // MAX_PAGE_SIZE) so a caller can't reintroduce an unbounded fetch by asking for a huge page.
 const DEFAULT_PAGE_SIZE = 20;
 const MAX_PAGE_SIZE = 100;
-// Mirrors SRC_BUCKET_START_TIME_INDEX in source/core/lib/constructs/interfaces.ts. The CMS backend is a
-// separate deployable package from the VOD stack (no shared import path between them, same as the SSM
-// param names below), so the GSI name is duplicated here by convention rather than imported.
+// The job table's list GSI (ITEM_LIST_INDEX in source/contract/src/item.ts). This asset is shipped
+// unbundled, so it cannot import the contract; the name is duplicated here by convention.
 const SRC_BUCKET_START_TIME_INDEX = 'srcBucket-startTime-index';
 const ssm = new SSMClient({ region: REGION });
 const ddb = new DynamoDBClient({ region: REGION });
@@ -74,10 +73,43 @@ const extensionRoutes = Object.assign({}, ...extensions.map((e) => e.routes ?? {
 /** Merge one hook's object results across every extension. */
 const mergeHook = (hook, ...args) => Object.assign({}, ...extensions.map((e) => (e[hook] ? e[hook](...args) : {})));
 
-let configCache; // { region, tableName, cloudFrontDomain, sourceBucket, destinationBucket, orchestratorArn, ssaiHlsManifestEndpointPrefix, extra }
+// { region, tableName, cloudFrontDomain, sourceBucket, destinationBucket, workflowArn, deploymentMode, capabilities,
+//   ssaiHlsManifestEndpointPrefix, extra }. Cached for CONFIG_TTL_MS (not per cold start), so a core level change
+// (a new entry workflow, capabilities) reaches a warm Lambda within a minute without a CMS redeploy.
+let configCache;
+let configLoadedAt = 0;
+const CONFIG_TTL_MS = 60 * 1000;
 
-async function loadConfig() {
-  if (configCache) return configCache;
+/** The core stack's published `/<stack>/Capabilities` JSON, or null when absent (older core) or unreadable. */
+function parseCapabilities(value) {
+  if (!value) return null;
+  try {
+    const parsed = JSON.parse(value);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Load (and cache) the discovery config. `fresh` skips the cache (re-drive must start the entry workflow the
+ * core publishes now, not one a level change has since deleted). A failed refresh keeps serving the previous
+ * config so an SSM throttle does not fail every request; a failed fresh read still throws.
+ */
+async function loadConfig({ fresh = false } = {}) {
+  if (!fresh && configCache && Date.now() - configLoadedAt < CONFIG_TTL_MS) return configCache;
+  try {
+    return await readConfig();
+  } catch (err) {
+    if (!fresh && configCache) {
+      console.warn('config refresh failed; serving the previous config', { error: err?.name, message: err?.message });
+      return configCache;
+    }
+    throw err;
+  }
+}
+
+async function readConfig() {
   // Discovery keys from the cross-stack contract (source/contract, `SsmKey`). This asset is shipped
   // unbundled, so it cannot import that package; the CMS backend tests pin these names to it.
   const names = [
@@ -85,8 +117,14 @@ async function loadConfig() {
     'CloudFrontDomainName',
     'SourceBucket',
     'DestinationBucket',
+    // The entry workflow an upload starts at every level (level 1 transcode, level 2+ Orchestrator); older
+    // (pre-7.2) core stacks publish only OrchestratorStateMachineArn, the fallback.
+    'WorkflowStateMachineArn',
     'OrchestratorStateMachineArn',
-    // MediaTailor SSAI module (source/modules/ssai). Published by the separate MediaTailor
+    // What the core stack provides (v7.3.0+); absent on older stacks, then the UI shows everything.
+    'DeploymentMode',
+    'Capabilities',
+    // MediaTailor SSAI companion module (an optional integration, not in this repository). Published by that
     // companion stack under this SAME discovery namespace (not its own stack name) so no extra IAM is
     // needed here; simply absent (GetParameters never throws for a missing name) when that stack isn't
     // deployed.
@@ -94,8 +132,11 @@ async function loadConfig() {
     // Extension discovery params (absent ones are simply missing from the GetParameters result).
     ...extensionSsmKeys,
   ].map((n) => `/${VOD_STACK_NAME}/${n}`);
-  const res = await ssm.send(new GetParametersCommand({ Names: names }));
-  const byName = Object.fromEntries((res.Parameters ?? []).map((p) => [p.Name, p.Value]));
+  // GetParameters takes at most 10 names per call.
+  const batches = [];
+  for (let i = 0; i < names.length; i += 10) batches.push(names.slice(i, i + 10));
+  const results = await Promise.all(batches.map((Names) => ssm.send(new GetParametersCommand({ Names }))));
+  const byName = Object.fromEntries(results.flatMap((res) => res.Parameters ?? []).map((p) => [p.Name, p.Value]));
   const tableName = byName[`/${VOD_STACK_NAME}/DynamoDBTable`];
   if (!tableName) throw new Error(`SSM param /${VOD_STACK_NAME}/DynamoDBTable not found; is the VOD stack deployed?`);
   configCache = {
@@ -104,10 +145,16 @@ async function loadConfig() {
     cloudFrontDomain: byName[`/${VOD_STACK_NAME}/CloudFrontDomainName`] ?? null,
     sourceBucket: byName[`/${VOD_STACK_NAME}/SourceBucket`] ?? null,
     destinationBucket: byName[`/${VOD_STACK_NAME}/DestinationBucket`] ?? null,
-    orchestratorArn: byName[`/${VOD_STACK_NAME}/OrchestratorStateMachineArn`] ?? null,
+    workflowArn:
+      byName[`/${VOD_STACK_NAME}/WorkflowStateMachineArn`] ?? byName[`/${VOD_STACK_NAME}/OrchestratorStateMachineArn`] ?? null,
+    deploymentMode: ['full', 'foundation'].includes(byName[`/${VOD_STACK_NAME}/DeploymentMode`])
+      ? byName[`/${VOD_STACK_NAME}/DeploymentMode`]
+      : null,
+    capabilities: parseCapabilities(byName[`/${VOD_STACK_NAME}/Capabilities`]),
     ssaiHlsManifestEndpointPrefix: byName[`/${VOD_STACK_NAME}/SsaiHlsManifestEndpointPrefix`] ?? null,
     extra: Object.fromEntries(extensionSsmKeys.map((k) => [k, byName[`/${VOD_STACK_NAME}/${k}`] ?? null])),
   };
+  configLoadedAt = Date.now();
   return configCache;
 }
 
@@ -116,13 +163,13 @@ function toAssetSummary(item) {
   return {
     guid: item.guid ?? null,
     workflowStatus: item.workflowStatus ?? null,
-    srcVideo: item.srcVideo ?? item.srcMediainfo?.filename ?? null,
-    encodingProfile: item.encodingProfile ?? item.tier ?? null,
+    srcVideo: item.srcVideo ?? null,
+    encodingProfile: item.tier ?? null,
     srcHeight: item.srcHeight ?? null,
     startTime: item.startTime ?? null,
     endTime: item.endTime ?? null,
     archiveSource: item.archiveSource ?? null,
-    hasAdBreaks: Boolean(item.adMarkersEsamXml || item.scte35 || item.adBreaks),
+    hasAdBreaks: Boolean(item.adMarkersEsamXml),
     qualityMetrics: typeof item.qualityMetrics === 'string' ? item.qualityMetrics.split(',').map((s) => s.trim()).filter(Boolean) : [],
     errorStage: item.errorStage ?? null,
     posterUrl: item.posterUrl ?? null,
@@ -226,19 +273,18 @@ async function getAsset(guid) {
     dashUrl: item.dashUrl ?? null,
     cmafUrl,
     ssaiHlsUrl,
-    orchestratorExecutionArn: item.orchestratorExecutionArn ?? null,
+    // Level 2+ items carry orchestratorExecutionArn; level 1 (VOD Foundation) items carry workflowExecutionArn.
+    orchestratorExecutionArn: item.orchestratorExecutionArn ?? item.workflowExecutionArn ?? null,
     qualityMetricsPrefix: item.qualityMetricsPrefix ?? null,
-    posterUrl: item.posterUrl ?? null,
     thumbnailsPrefix: item.thumbnailsPrefix ?? null,
     adMarkersEsamXml: item.adMarkersEsamXml ?? null,
     ...mergeHook('detail', item),
     errorMessage: item.errorMessage ?? null,
-    probeRaw: item.srcMediainfo ?? item.mediaInfo ?? null,
   };
 }
 
 /**
- * best-effort ordered list of `RESOLUTION=WxH` values from an HLS master playlist's
+ * best-effort ordered list of `RESOLUTION=WxH` values from an HLS multivariant playlist's
  * `#EXT-X-STREAM-INF` lines (document order — the only thing needed here; unlike
  * `abrLadder.ts`'s client-side parser this doesn't need bandwidth/codecs/frame-rate). Returns `[]` on
  * any failure (missing manifest, network error) - callers must treat resolution labeling as optional.
@@ -256,18 +302,25 @@ async function listHlsResolutionsInOrder(bucket, guid) {
 /**
  * build a manifest of direct, publicly-fetchable CloudFront URLs for an asset's per-frame
  * quality-metrics files — no GetObject/parsing here, the browser fetches and parses full-fidelity
- * itself. Always lists the DESTINATION bucket (mode-agnostic): GA-mode assets have native `.csv` files
+ * itself. Always lists the DESTINATION bucket (mode-agnostic): default (packaging OFF) assets have native `.csv` files
  * there already; packaging-mode assets get rescued `.json` files there once the quality-metrics rescue Lambda
  * (triggered off MediaConvert job completion — see quality-metrics-processor/index.mjs) has processed
  * them (nothing to list until then; the intermediate bucket's 1-day TTL is the only reason that
  * rescue Lambda exists at all). When both exist for the same rendition+metric, `.json` wins.
  */
+const HIDDEN_QUALITY_METRICS = new Set(['SHOT_CHANGE']);
+
 async function getQualityMetricsManifest(guid) {
   const { tableName, cloudFrontDomain, destinationBucket } = await loadConfig();
   const res = await ddb.send(new GetItemCommand({ TableName: tableName, Key: { guid: { S: guid } } }));
   if (!res.Item) return null;
   const item = unmarshall(res.Item);
-  const metrics = typeof item.qualityMetrics === 'string' ? item.qualityMetrics.split(',').map((s) => s.trim()).filter(Boolean) : [];
+  // SHOT_CHANGE is a 0/1 scene-cut flag, not a quality score, so the CMS does not chart it.
+  // Metric names become a RegExp alternation below, so only plain identifiers (VMAF, QVBR, ...) are kept.
+  const metrics = typeof item.qualityMetrics === 'string'
+    ? item.qualityMetrics.split(',').map((s) => s.trim())
+      .filter((m) => /^[A-Za-z0-9_]{1,32}$/.test(m) && !HIDDEN_QUALITY_METRICS.has(m.toUpperCase()))
+    : [];
   if (!metrics.length || !destinationBucket || !cloudFrontDomain) return { renditions: [] };
 
   const keyPrefix = `${guid}/`;
@@ -292,12 +345,12 @@ async function getQualityMetricsManifest(guid) {
   }
 
   // Best-effort: label each rendition by its real resolution instead of the raw MediaConvert output
-  // basename (e.g. "stream_video_1"). Verified live: the ladder job's mezzanine master and the final
-  // delivered HLS master list every rendition in identical order with identical RESOLUTION values
+  // basename (e.g. "stream_video_1"). Verified live: the ladder job's mezzanine multivariant playlist and the final
+  // delivered HLS multivariant playlist list every rendition in identical order with identical RESOLUTION values
   // (REMUX_ALL's AUTO passthrough preserves order 1:1), so the trailing index in the rendition's own
-  // name ("..._N", 1-indexed) maps straight onto position N-1 in the always-durable final HLS master -
+  // name ("..._N", 1-indexed) maps straight onto position N-1 in the always-durable final HLS multivariant playlist -
   // no need to touch the TTL'd intermediate bucket. Silently omitted (null) if the lookup fails or the
-  // naming convention doesn't match (e.g. an unverified GA-mode basename) - never blocks the manifest.
+  // naming convention doesn't match (e.g. an unverified packaging-OFF basename) - never blocks the manifest.
   const resolutions = await listHlsResolutionsInOrder(destinationBucket, guid);
   const resolutionFor = (renditionName) => {
     const m = renditionName.match(/_(\d+)$/);
@@ -310,18 +363,18 @@ async function getQualityMetricsManifest(guid) {
   };
 }
 
-/** Matches the pipeline's own FRAME_CAPTURE naming (source/core/lib/asl.ts, appendFrameCaptureGroup):
+/** Matches the pipeline's own FRAME_CAPTURE naming (source/core/lib/feature-flags/thumbnails.ts, appendFrameCaptureGroup):
  * frame.0000000.jpg, frame.0000001.jpg, ... Used both to filter the S3 listing and to validate a
  * client-supplied frameKey before it's ever used to build a DynamoDB write — a full filename, not a
  * free-form path, so there is no key-traversal or arbitrary-URL surface. */
 const FRAME_KEY_PATTERN = /^frame\.\d{7}\.jpg$/;
 
 /**
- * List every scrub-bar thumbnail JPEG the thumbnailsProfile overlay generated for an asset, as direct
+ * List every scrub-bar thumbnail JPEG level 2 thumbnails (THUMBNAILS_PROFILE) generated for an asset, as direct
  * CloudFront URLs (browser fetches the images itself — same no-GetObject pattern as
  * getQualityMetricsManifest, reusing the same s3:ListBucket-only grant on the destination bucket).
  * Frame count depends on video duration (1 capture/5s, capped at 500), so this is always a single
- * ListObjectsV2 page. Returns `{ frames: [] }` (not 404) when the overlay wasn't ON for this asset —
+ * ListObjectsV2 page. Returns `{ frames: [] }` (not 404) when thumbnails weren't on for this asset —
  * only a genuinely missing DynamoDB item is a 404, mirroring getQualityMetricsManifest.
  */
 async function getThumbnailsManifest(guid) {
@@ -345,7 +398,7 @@ async function getThumbnailsManifest(guid) {
  * default poster (the first FRAME_CAPTURE JPEG) with any other scrub-bar frame. `frameKey` is
  * server-validated against FRAME_KEY_PATTERN and the CloudFront URL is reconstructed here (never
  * accepted from the client as a URL) — the same `https://<cloudFrontDomain>/<guid>/thumbnails/<frame>`
- * shape the pipeline itself writes (see injectThumbnailsRecord in source/core/lib/asl.ts). Only a
+ * shape the pipeline itself writes (see injectThumbnailsRecord in source/core/lib/feature-flags/thumbnails.ts). Only a
  * DynamoDB UpdateItem is needed; no S3 write, since CloudFront already serves the chosen JPEG.
  */
 async function setPoster(guid, frameKey) {
@@ -371,7 +424,7 @@ async function setPoster(guid, frameKey) {
 }
 
 /**
- * Measured (actual) per-rung video bitrate for the ABR ladder. The HLS master only carries the
+ * Measured (actual) per-rung video bitrate for the ABR ladder. The HLS multivariant playlist only carries the
  * encoder's REPORTED AVERAGE-BANDWIDTH/BANDWIDTH — and those fold in the ~128 kbps audio group, so
  * they overstate the true per-rung VIDEO bitrate (verified live: +5% on the top rung, +27% on the
  * bottom, where the fixed audio dominates). This computes the truthful video-only bitrate straight
@@ -380,11 +433,11 @@ async function setPoster(guid, frameKey) {
  * media bodies (object sizes come from the listing). Duration is taken from the source probe already
  * on the item (Container.Duration), so no manifest fetch is needed.
  *
- * Layout-agnostic: packaging-ON assets keep CMAF under `<guid>/cmaf/`, GA single-CMAF assets under
+ * Layout-agnostic: packaging-ON assets keep CMAF under `<guid>/cmaf/`, default (packaging OFF) single-CMAF assets under
  * `<guid>/` — detected with the same `/hls/` test getAsset uses. Best-effort like the quality-metrics
  * / resolution lookups: any gap (no probe duration, no CMAF files) yields `{ rungs: [] }`, never a
  * throw, so the ladder silently falls back to reported-only. Rungs are returned in `index` (N) order,
- * N=0 highest — the same descending order the HLS master lists renditions in, so the browser zips
+ * N=0 highest — the same descending order the HLS multivariant playlist lists renditions in, so the browser zips
  * them onto its manifest-parsed rungs by position (the rendition-order invariant relied on by
  * listHlsResolutionsInOrder above). Uses only the existing destination-bucket s3:ListBucket grant.
  */
@@ -419,21 +472,25 @@ async function getAbrBitrates(guid) {
 
 /**
  * Controlled re-drive: re-run a FAILED asset through the pipeline in place. Because the
- * Orchestrator derives a DETERMINISTIC guid (SHA-256 of key + S3 version-id) and creates the item with
+ * entry workflow (level 1 transcode or the level 2+ Orchestrator) derives a DETERMINISTIC guid (SHA-256 of
+ * key + S3 version-id) and creates the item with
  * a conditional PutItem (attribute_not_exists(guid)), simply re-firing StartExecution on an unchanged
  * object would short-circuit to "Duplicate Skipped" and do nothing. So we:
  *   1. Load the item and refuse anything that is not workflowStatus="Error" (only failed assets).
  *   2. HeadObject the source to get its current version-id (so the re-run's guid matches the object).
- *   3. DeleteItem(guid), conditional on workflowStatus="Error" — clears the failed record so the Orchestrator's conditional PutItem succeeds
+ *   3. DeleteItem(guid), conditional on workflowStatus="Error" — clears the failed record so the workflow's conditional PutItem succeeds
  *      and the SAME asset reprocesses in place (the run recreates the item with a fresh status).
- *   4. StartExecution on the Orchestrator with an S3-"Object Created"-shaped input.
+ *   4. StartExecution on the entry workflow (`/<stack>/WorkflowStateMachineArn`) with an S3-"Object Created"-shaped
+ *      input, which both workflows accept.
  * This was the console's first write path (WRITE path #1; setPoster above is #2); its IAM is scoped to
- * DeleteItem on the VOD table, GetObject on the source bucket, and StartExecution on the single
- * Orchestrator ARN (see cms-stack.ts).
+ * DeleteItem on the VOD table, GetObject on the source bucket, and StartExecution on the two
+ * named entry workflow ARNs (see cms-stack.ts).
  */
 async function redriveAsset(guid) {
-  const { tableName, orchestratorArn } = await loadConfig();
-  if (!orchestratorArn) return { status: 500, error: 'Orchestrator state machine ARN not available from SSM' };
+  // Fresh read: within the cache TTL after a level change the cached entry workflow may no longer exist, and
+  // a StartExecution on it would fail after the Error record below is already deleted.
+  const { tableName, workflowArn } = await loadConfig({ fresh: true });
+  if (!workflowArn) return { status: 500, error: 'Workflow state machine ARN not available from SSM' };
 
   const res = await ddb.send(new GetItemCommand({ TableName: tableName, Key: { guid: { S: guid } } }));
   if (!res.Item) return { status: 404, error: 'not found' };
@@ -446,7 +503,7 @@ async function redriveAsset(guid) {
   if (!srcBucket || !srcVideo) return { status: 422, error: 'asset is missing srcBucket/srcVideo; cannot re-drive' };
 
   // Current object version so the re-run's deterministic guid matches an unchanged object (falls back
-  // to the literal "null" the Orchestrator uses when the bucket has no versioning).
+  // to the literal "null" the workflow uses when the bucket has no versioning).
   let versionId = 'null';
   try {
     const head = await s3.send(new HeadObjectCommand({ Bucket: srcBucket, Key: srcVideo }));
@@ -491,7 +548,7 @@ async function redriveAsset(guid) {
   }
   const input = JSON.stringify({ detail: { bucket: { name: srcBucket }, object: { key: srcVideo, 'version-id': versionId } } });
   try {
-    const exec = await sfn.send(new StartExecutionCommand({ stateMachineArn: orchestratorArn, input }));
+    const exec = await sfn.send(new StartExecutionCommand({ stateMachineArn: workflowArn, input }));
     return { status: 202, body: { executionArn: exec.executionArn ?? null, guid } };
   } catch (err) {
     // The failed record is already gone; keep its error details in the logs so they are not lost.
@@ -508,16 +565,20 @@ export const handler = async (event, context) => {
   const origin = event.headers?.origin ?? event.headers?.Origin;
   responseOrigin = ALLOWED_ORIGINS.length === 0 ? '*' : ALLOWED_ORIGINS.includes(origin) ? origin : ALLOWED_ORIGINS[0];
   try {
-    const resource = event.resource || event.requestContext?.resourcePath || '';
+    // Routes live under /api (the path the CMS CloudFront distribution forwards here); route on the path
+    // without it, and hand extension handlers the same normalized event.resource.
+    const resource = (event.resource || event.requestContext?.resourcePath || '').replace(/^\/api(?=\/|$)/, '');
+    event.resource = resource;
     if (resource === '/config') {
       const c = await loadConfig();
       // Do not leak the raw table name/arn to the browser; expose only what the UI needs.
       return json(200, {
         region: c.region,
-        cloudFrontDomain: c.cloudFrontDomain,
-        sourceBucket: c.sourceBucket,
-        tableConfigured: true,
         stackName: VOD_STACK_NAME ?? null,
+        // The core stack's level and capabilities (null on an older core stack: the UI then shows everything).
+        deploymentMode: c.deploymentMode,
+        level: typeof c.capabilities?.level === 'number' ? c.capabilities.level : c.deploymentMode === 'foundation' ? 1 : null,
+        capabilities: c.capabilities,
         // The enabled extensions: the UI loads only these (their pages, nav items and players).
         extensions: EXTENSION_IDS,
         ...mergeHook('config', c),
@@ -586,7 +647,7 @@ export const handler = async (event, context) => {
       const r = await setPoster(guid, body.frameKey);
       return r.status === 200 ? json(200, r.body) : json(r.status, { error: r.error });
     }
-    if (extensionRoutes[resource]) return await extensionRoutes[resource](event, { json, loadConfig, ddb, s3 });
+    if (Object.hasOwn(extensionRoutes, resource) && typeof extensionRoutes[resource] === 'function') return await extensionRoutes[resource](event, { json, loadConfig, ddb, s3 });
     return json(404, { error: `unknown route: ${resource}` });
   } catch (err) {
     // Details stay in the logs (they can name tables, buckets and ARNs); the caller gets a request id to quote.

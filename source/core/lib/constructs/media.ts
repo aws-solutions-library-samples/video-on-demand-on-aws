@@ -12,31 +12,24 @@
  *********************************************************************************************************************/
 
 /**
- * MediaConvertConstruct for the VOD v7.0.0 stack.
- *
- * Replaces the v6 deploy-time custom resource that created MediaConvert templates/presets and
- * fetched the account endpoint. In the native, near-zero-Lambda GA stack the Process state
- * machine submits jobs with the optimized `mediaconvert:createJob.sync` integration, so all this
- * construct needs to provide is:
+ * MediaConvertConstruct: the workflows submit jobs with the optimized `mediaconvert:createJob.sync`
+ * integration, so all this construct needs to provide is:
  *
  *   - a least-privilege MediaConvert service role (`assumedBy mediaconvert.amazonaws.com`) that the
  *     Process role passes to the service (`iam:PassRole`) — S3 read on the source bucket, S3 write
  *     on the destination bucket;
- *   - the account **Default** on-demand queue ARN (jobs run on the always-present Default queue);
- *   - a harmless account endpoint URL (the `.sync` integration resolves the real endpoint itself);
- *   - the three transformed per-tier `Settings` objects (from `asl.buildJobSettings`).
+ *   - the account **Default** on-demand queue ARN (jobs run on the always-present Default queue).
+ *
+ * The `.sync` integration resolves the account endpoint itself, and the job Settings are spliced into
+ * the ASL by `asl.ts`.
  */
 
 import { Construct } from 'constructs';
 import { Stack } from 'aws-cdk-lib';
 import * as iam from 'aws-cdk-lib/aws-iam';
 
-import { buildJobSettings, JobTier, JsonObject } from '../asl';
 import { IMediaConvertConstruct, MediaConvertConstructProps } from './interfaces';
 import { extensionsWith } from '../extensions';
-
-/** MediaConvert quality tiers, in ascending resolution order. */
-const JOB_TIERS: readonly JobTier[] = ['sd', 'hd', 'uhd'];
 
 export class MediaConvertConstruct extends Construct implements IMediaConvertConstruct {
   /** MediaConvert service role (`assumedBy mediaconvert.amazonaws.com`); PassRole target of the Process role. */
@@ -45,10 +38,6 @@ export class MediaConvertConstruct extends Construct implements IMediaConvertCon
   public readonly roleArn: string;
   /** Account Default on-demand queue ARN. -> `${MEDIACONVERT_QUEUE_ARN}`. */
   public readonly queueArn: string;
-  /** MediaConvert account endpoint (region URL). Documentation/substitution convenience only. */
-  public readonly endpoint: string;
-  /** The three transformed per-tier MediaConvert `Settings` objects (from `asl.buildJobSettings`). */
-  public readonly jobSettings: Readonly<Record<JobTier, JsonObject>>;
 
   constructor(scope: Construct, id: string, props: MediaConvertConstructProps) {
     super(scope, id);
@@ -83,7 +72,7 @@ export class MediaConvertConstruct extends Construct implements IMediaConvertCon
     // stack intrinsics so it resolves correctly across partitions/regions/accounts at deploy time.
     const stack = Stack.of(this);
 
-    // Two-job packaging overlay (ON only): job1 writes the TS-HLS ladder to the intermediate
+    // Two-job packaging feature flag (ON only): job1 writes the TS-HLS ladder to the intermediate
     // bucket and job2 (REMUX_ALL) reads it.
     if (context.packagingProfile === 'ON') {
       storage.grantIntermediateWrite(this.role); // job1 -> intermediate mezzanine
@@ -95,17 +84,5 @@ export class MediaConvertConstruct extends Construct implements IMediaConvertCon
     }
 
     this.queueArn = `arn:${stack.partition}:mediaconvert:${stack.region}:${stack.account}:queues/Default`;
-
-    // Regional service endpoint. The optimized createJob.sync integration resolves the real
-    // account-specific endpoint automatically, so this is only exposed for the
-    // `${MEDIACONVERT_ENDPOINT}` documentation substitution and is never used as a Task parameter.
-    this.endpoint = `https://mediaconvert.${stack.region}.amazonaws.com`;
-
-    // Transform the three tier job templates once at synth time (runtime ${INPUT_URI}/${DESTINATION}
-    // placeholders already rewritten to .$ intrinsics by buildJobSettings).
-    this.jobSettings = JOB_TIERS.reduce((acc, tier) => {
-      acc[tier] = buildJobSettings(tier);
-      return acc;
-    }, {} as Record<JobTier, JsonObject>);
   }
 }

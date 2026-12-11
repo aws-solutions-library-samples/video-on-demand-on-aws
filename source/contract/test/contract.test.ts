@@ -26,13 +26,16 @@ describe('ssmParameterName', () => {
   // renaming a key is a breaking cross-stack change. Pin the full set.
   test('key set is stable', () => {
     expect(Object.values(SsmKey).sort()).toEqual([
+      'Capabilities',
       'CloudFrontDomainName',
+      'DeploymentMode',
       'DestinationBucket',
       'DynamoDBTable',
       'IntermediateBucket',
       'OrchestratorStateMachineArn',
       'SourceBucket',
       'SsaiHlsManifestEndpointPrefix',
+      'WorkflowStateMachineArn',
     ]);
   });
 });

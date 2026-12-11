@@ -1,6 +1,6 @@
-# Caption sidecar samples (`captionsProfile` overlay)
+# Caption sidecar samples (`captionsProfile` feature flag)
 
-The captions overlay (`-c captionsProfile=ON`) adds WebVTT/IMSC caption tracks to an asset when a
+The captions feature flag (`-c captionsProfile=ON`) adds WebVTT/IMSC caption tracks to an asset when a
 per-asset **caption sidecar** accompanies the source video in the source bucket.
 
 ## Naming convention
@@ -14,6 +14,6 @@ sidecar never starts its own workflow.
 - **Output formats:** WebVTT on the HLS and CMAF outputs, IMSC on the DASH output.
 - **Graceful skip:** an asset with **no** sidecar encodes normally (no caption tracks, no failure).
 
-`sample.vtt` here is a minimal dummy you can rename to `<your-source>.vtt` for upload testing.
+`sample.vtt` here is a minimal dummy you can rename to `<your-source-key>.vtt` (for example `movie.mp4.vtt`) for upload testing.
 
 Enable with `captionsProfile=ON` on the core stack; see the [root README](../../README.md#configuration).

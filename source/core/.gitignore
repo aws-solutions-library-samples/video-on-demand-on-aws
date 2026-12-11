@@ -1,8 +1,4 @@
 .DS_Store
-vscode/
-*.js
-!jest.config.js
-*.d.ts
 node_modules
 
 # CDK asset staging directory
@@ -11,6 +7,3 @@ cdk.out
 
 # Deploy-time parameters (secrets/PII); commit .env.example, never .env
 .env
-
-# Parcel default cache directory
-.parcel-cache

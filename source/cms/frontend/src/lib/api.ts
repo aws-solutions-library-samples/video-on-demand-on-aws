@@ -4,7 +4,6 @@
  * Authenticated fetch helper. Centralises the Cognito pattern: pull the current session's ID token
  * and send it in the `Authorization` header (NO `Bearer` prefix — what the API Gateway Cognito User
  * Pools authorizer expects). Every route is behind the gate, so a missing token is a hard error.
- * Replaces the CMS's unauthenticated `fetch('/api/...')` dev-server calls.
  */
 import { fetchAuthSession } from 'aws-amplify/auth';
 import type {
@@ -17,15 +16,31 @@ import type {
 
 const API_BASE = (import.meta.env.VITE_API_URL ?? '').replace(/\/$/, '');
 
+/** The API could not be reached at all (network failure or a CORS rejection of this origin). */
+export class ApiUnreachableError extends Error {
+  constructor(readonly origin: string) {
+    super(`Could not reach the CMS API from ${origin}.`);
+    this.name = 'ApiUnreachableError';
+  }
+}
+
 /** GET/POST an API route with the signed-in user's ID token (also used by the UI extensions). */
 export async function authedFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
   const session = await fetchAuthSession();
   const token = session.tokens?.idToken?.toString();
   if (!token) throw new Error('No auth token available');
-  const resp = await fetch(`${API_BASE}${path}`, {
-    ...init,
-    headers: { Authorization: token, ...(init.headers ?? {}) },
-  });
+  let resp: Response;
+  try {
+    resp = await fetch(`${API_BASE}${path}`, {
+      ...init,
+      headers: { Authorization: token, ...(init.headers ?? {}) },
+    });
+  } catch (e) {
+    // fetch rejects (a bare "TypeError: Failed to fetch") only when no HTTP response is readable:
+    // the network is down, or the API's CORS policy does not allow this page's origin.
+    if (e instanceof TypeError) throw new ApiUnreachableError(window.location.origin);
+    throw e;
+  }
   if (!resp.ok) throw new Error(`API ${resp.status}: ${await resp.text()}`);
   return resp.json() as Promise<T>;
 }
@@ -40,6 +55,12 @@ export const getCmsConfig = (): Promise<CmsConfig> => {
     throw e;
   });
   return configPromise;
+};
+
+/** Drop the cached `/config` and read it again (picks up a core level or feature flag change). */
+export const refreshCmsConfig = (): Promise<CmsConfig> => {
+  configPromise = undefined;
+  return getCmsConfig();
 };
 
 /** default/mirrors the backend's own DEFAULT_PAGE_SIZE (index.mjs) — no shared import path

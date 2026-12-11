@@ -1,17 +1,6 @@
 # compiled output
 **/dist
-**/global-s3-assets
-**/regional-s3-assets
-**/open-source
-**/.zip
 /build
-
-# python output
-**/__pycache__
-**/pytests
-**/*.egg-info
-**/*.pyc
-**/pypackage
 
 # dependencies
 **/node_modules
@@ -19,17 +8,12 @@
 # misc
 **/npm-debug.log
 **/.vscode/settings.json
-codescan-funcs.sh
-codescan-postbuild-default.sh
-codescan-prebuild-default.sh
-codescan-unified-default.sh
 
 # System Files
 **/.DS_Store
 **/.vscode
 
 # test coverage files
-**/source/test
 **source/**/.coverage
 **source/**/coverage
 
@@ -53,24 +37,12 @@ codescan-unified-default.sh
 # Office lock/temp files
 ~$*
 
-# Claude Code local worktrees (embedded git repos — never commit)
-**/.claude/worktrees/
-
 # Local sample ad creative videos (uploaded straight to S3 by hand, not shipped in the repo)
 source/cms/frontend/public/ad-creatives/
 
-# Local agent notes (internal; the public guide is AGENTS.md)
+# Local coding-agent settings and notes (never commit)
+**/.claude/
 CLAUDE.local.md
-.claude/
 
 # scripts/synth-matrix.sh scratch copies
 .synth-matrix.*
-
-# run-unit-tests.sh output
-deployment/coverage-reports/
-
-# Internal dev-account verification wizard (reads live secrets from .env; never committed).
-scripts/verify-dev-wizard.sh
-
-# ProtoShield security-scan output (local reports, .protoshield/scans)
-**/.protoshield/

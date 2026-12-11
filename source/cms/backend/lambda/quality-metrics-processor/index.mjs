@@ -9,10 +9,10 @@
 
 /**
  * Quality-metrics rescue Lambda. Triggered by MediaConvert's native `Job State Change` EventBridge
- * event (COMPLETE, filtered to this stack's jobs via `detail.userMetadata.workflow`) - no GA-core changes
+ * event (COMPLETE, filtered to this stack's jobs via `detail.userMetadata.workflow`) - no core stack changes
  * needed, MediaConvert emits this automatically. `userMetadata.workflow` alone can't tell a packaging-mode
  * ladder job1 (writes per-frame-metrics CSVs to the private, 1-day-TTL intermediate bucket) apart from a
- * packaging job2 or a GA-mode single job (CSVs already durable in the destination bucket, nothing to
+ * packaging job2 or a default (packaging OFF) single job (CSVs already durable in the destination bucket, nothing to
  * rescue) - all three share the same `workflow` value. So this Lambda calls `GetJob` and inspects the job's
  * own `Settings` to self-determine relevance: does any output have `PerFrameMetrics` set, and does any
  * output group's Destination point at the intermediate bucket? Only then does it do any S3 work. One
@@ -38,7 +38,8 @@ async function mediaConvert() {
   return mcClient;
 }
 
-// The known MediaConvert `FrameMetricType` values (source/core/lib/asl.ts's `PER_FRAME_METRIC_TYPES`).
+// The MediaConvert `FrameMetricType` values a report filename can carry (the core emits the subset in
+// source/core/lib/feature-flags/metrics.ts `PER_FRAME_METRIC_TYPES`; the rest are accepted for custom templates).
 const METRIC_TYPES = ['PSNR', 'PSNR_HVS', 'SSIM', 'MS_SSIM', 'VMAF', 'QVBR', 'SHOT_CHANGE'];
 const METRIC_SUFFIX = new RegExp(`_(${METRIC_TYPES.join('|')})\\.csv$`);
 

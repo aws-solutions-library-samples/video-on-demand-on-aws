@@ -1,6 +1,6 @@
 {
   "name": "vod-cms-frontend",
-  "version": "7.0.0",
+  "version": "7.3.0",
   "description": "Cognito-authenticated operator web app for the VOD guidance (Vite + React + Cloudscape + Amplify Authenticator).",
   "license": "Apache-2.0",
   "private": true,
@@ -24,7 +24,7 @@
     "hls.js": "^1.5.17",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
-    "react-router-dom": "^7.18.4"
+    "react-router-dom": "^7.18.7"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.5",

@@ -157,17 +157,6 @@ export function coerceCidrList(value: unknown, key: string): string[] | undefine
   return items as string[];
 }
 
-/** Validate an optional `https://` URL. */
-export function coerceHttpsUrl(value: unknown, key: string): string | undefined {
-  if (value === undefined) {
-    return undefined;
-  }
-  if (typeof value !== 'string' || !/^https:\/\//.test(value)) {
-    throw new VodContextError(`'${key}' must be an https:// URL; received ${JSON.stringify(value)}.`);
-  }
-  return value;
-}
-
 /** Validate an optional plain string context value. */
 export function coerceOptionalString(value: unknown, key: string): string | undefined {
   if (value === undefined) {

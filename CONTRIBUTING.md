@@ -40,9 +40,6 @@ The project requires Node.js 22 or later (see `.nvmrc`). Before opening a pull r
 checks CI runs:
 
 ```bash
-# Full unit test suite, as CI runs it
-cd deployment && ./run-unit-tests.sh
-
 # All packages are npm workspaces: install, build and test everything from the repo root
 npm ci && npm run build && npm test
 
@@ -62,7 +59,7 @@ Pull requests must keep these invariants, which the unit tests enforce:
   Functions native service integrations.
 * `cdk-nag` (`AwsSolutionsChecks`) reports zero unsuppressed findings. Any suppression needs a
   documented reason.
-* Optional features ship as opt-in overlays controlled by CDK context. When an overlay is OFF, the
+* Optional features ship as opt-in feature flags controlled by CDK context. When a feature flag is OFF, the
   synthesized default template must stay byte-identical.
 
 ## Finding contributions to work on

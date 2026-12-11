@@ -12,13 +12,13 @@
  *********************************************************************************************************************/
 
 /**
- * VideoOnDemand — the VOD v7.0.0 GA stack orchestrator.
+ * VideoOnDemand — the VOD core stack (level 1 VOD Foundation or level 2+ VOD on AWS).
  *
  * This is a thin orchestrator. All resources live in the five constructs under `lib/constructs/`,
  * each coded against its `I*Construct` interface in `lib/constructs/interfaces.ts`. The stack:
  *
- *   1. Parses + validates the deploy-time CDK context (`lib/context.ts`), which throws so
- *      `cdk synth` fails fast (replacing the removed `input-validate` Lambda's runtime validation).
+ *   1. Takes the deploy-time CDK context parsed + validated by `bin/vod.ts` (`lib/context.ts`, which throws
+ *      so `cdk synth` fails fast), or parses its own node when none is passed (tests).
  *   2. Instantiates the constructs in dependency order (leaf -> root):
  *        Storage -> Notifications -> Delivery -> MediaConvert -> Workflow.
  *      Each downstream construct receives the upstream constructs (typed by interface) so the
@@ -38,16 +38,18 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as cdk from 'aws-cdk-lib';
 import * as ssm from 'aws-cdk-lib/aws-ssm';
+import * as events from 'aws-cdk-lib/aws-events';
 import { Construct } from 'constructs';
 import { NagSuppressions } from 'cdk-nag';
-import { SsmKey, ssmParameterName } from '@vod/contract';
+import { SsmKey, capabilitiesJson, describeCapabilities, ssmParameterName } from '@vod/contract';
 
-import { parseVodContext, withEnvFallback } from './context';
+import { VodContext, parseVodContext, withEnvFallback } from './context';
 import { StorageConstruct } from './constructs/storage';
 import { NotificationsConstruct } from './constructs/notifications';
 import { DeliveryConstruct } from './constructs/delivery';
 import { MediaConvertConstruct } from './constructs/media';
 import { WorkflowConstruct } from './constructs/workflow';
+import { FoundationWorkflowConstruct } from './constructs/foundation-workflow';
 
 /** AWS Solutions Library Guidance identifier for anonymized operational metrics + resource tagging. */
 const SOLUTION_ID = 'SO9674';
@@ -55,7 +57,7 @@ const SOLUTION_ID = 'SO9674';
 /**
  * Read the solution version from the CDK app's `package.json` (single source of truth). Read via
  * `fs` rather than a JSON import so no `resolveJsonModule` is required and the value tracks the
- * package version bumped at release time (replaces the v6 build-time `%%VERSION%%` token).
+ * package version bumped at release time.
  */
 function readSolutionVersion(): string {
   const pkgPath = path.join(__dirname, '..', 'package.json');
@@ -66,24 +68,37 @@ function readSolutionVersion(): string {
   return pkg.version;
 }
 
+export interface VideoOnDemandProps extends cdk.StackProps {
+  /**
+   * The parsed deploy-time context. `bin/vod.ts` parses it once (it needs `stackName` before the stack exists)
+   * and passes it here, so validation and extension activation run once per synth. When absent (tests that
+   * build the stack from App context), the stack parses its own node.
+   */
+  readonly context?: VodContext;
+}
+
 export class VideoOnDemand extends cdk.Stack {
   public readonly storage: StorageConstruct;
   public readonly notifications: NotificationsConstruct;
   public readonly delivery: DeliveryConstruct;
   public readonly media: MediaConvertConstruct;
-  public readonly workflow: WorkflowConstruct;
+  /** Level 2+ (VOD on AWS) workflow; undefined at level 1. */
+  public readonly workflow?: WorkflowConstruct;
+  /** Level 1 (VOD Foundation) workflow; undefined at level 2+. */
+  public readonly foundationWorkflow?: FoundationWorkflowConstruct;
 
-  constructor(scope: Construct, id: string, props?: cdk.StackProps) {
+  constructor(scope: Construct, id: string, props?: VideoOnDemandProps) {
     super(scope, id, props);
 
-    // Parse + validate deploy-time context. Throws (fails synth fast) on missing/invalid inputs.
+    // Deploy-time context, parsed + validated once (throws, so synth fails fast on missing/invalid inputs).
     // `withEnvFallback` sources any unset key from the repo-root `.env` file that `bin/vod.ts`
     // loaded into `process.env`; explicit `-c`/cdk.json context still wins.
-    const context = parseVodContext(withEnvFallback(this.node));
+    const context = props?.context ?? parseVodContext(withEnvFallback(this.node));
 
-    // CloudFormation template description (CMAF-only GA: no MediaPackage). Version from package.json.
+    // CloudFormation template description (CMAF-only default: no MediaPackage). Version from package.json.
+    const foundation = context.deploymentMode === 'foundation';
     this.templateOptions.description =
-      `(${SOLUTION_ID}) Video on Demand on AWS - serverless video ingest, transcode, and delivery ` +
+      `(${SOLUTION_ID}) Video on Demand on AWS${foundation ? ' (VOD Foundation)' : ''} - serverless video ingest, transcode, and delivery ` +
       'workflow using AWS Step Functions, AWS Elemental MediaConvert, Amazon S3, Amazon CloudFront, ' +
       `and Amazon DynamoDB. Version ${readSolutionVersion()}`;
 
@@ -98,25 +113,51 @@ export class VideoOnDemand extends cdk.Stack {
     this.notifications = new NotificationsConstruct(this, 'Notifications', { context });
     this.delivery = new DeliveryConstruct(this, 'Delivery', { context, storage: this.storage });
     this.media = new MediaConvertConstruct(this, 'MediaConvert', { storage: this.storage, context });
-    this.workflow = new WorkflowConstruct(this, 'Workflow', {
+    const workflowProps = {
       context,
       storage: this.storage,
       notifications: this.notifications,
       delivery: this.delivery,
       media: this.media,
-    });
+    };
+    // Level 1 builds the single transcode state machine; level 2+ the Orchestrator + three stages. Both
+    // share the stateful constructs above, so their logical IDs (and every asset) survive a mode change.
+    const workflow = foundation ? undefined : new WorkflowConstruct(this, 'Workflow', workflowProps);
+    const foundationWorkflow = foundation ? new FoundationWorkflowConstruct(this, 'Foundation', workflowProps) : undefined;
+    this.workflow = workflow;
+    this.foundationWorkflow = foundationWorkflow;
 
     // Observability baseline: wired after the state machines exist (Notifications is built before
-    // Workflow because Workflow needs the topic/queue for its ASL substitutions). The Orchestrator
+    // Workflow because Workflow needs the topic/queue for its ASL substitutions). The entry machine
     // is first — its ExecutionsFailed alarm is the primary end-to-end (per-asset) failure signal.
-    this.notifications.addWorkflowObservability([
-      this.workflow.orchestratorSm,
-      this.workflow.ingestSm,
-      this.workflow.processSm,
-      this.workflow.publishSm,
-      // Extensions' own state machines: a failed-executions alarm + dashboard row each.
-      ...this.workflow.extensionResults.flatMap((r) => r.stateMachines ?? []),
-    ]);
+    this.notifications.addWorkflowObservability(
+      foundationWorkflow
+        ? [foundationWorkflow.transcodeSm]
+        : [
+            workflow!.orchestratorSm,
+            workflow!.ingestSm,
+            workflow!.processSm,
+            workflow!.publishSm,
+            // Extensions' own state machines: a failed-executions alarm + dashboard row each.
+            ...workflow!.extensionResults.flatMap((r) => r.stateMachines ?? []),
+          ],
+    );
+    // An upload that could not start a workflow lands on the trigger DLQ: alarm on it.
+    this.notifications.addTriggerDlqAlarm((foundationWorkflow ?? workflow!).trigger.dlq);
+
+    // Replay archive of every upload event for the source bucket (30 days), the same at every level so a
+    // mode change keeps it. A replayed event derives the same guid, so it only starts uploads that never
+    // started a workflow (for example ones that reached the DLQ); delete the item first to re-run a processed asset.
+    new events.Archive(this, 'UploadEventArchive', {
+      sourceEventBus: events.EventBus.fromEventBusName(this, 'DefaultEventBus', 'default'),
+      description: 'Upload (S3 Object Created) events for the VOD source bucket, kept for replay.',
+      eventPattern: {
+        source: ['aws.s3'],
+        detailType: ['Object Created'],
+        detail: { bucket: { name: [this.storage.sourceBucket.bucketName] } },
+      },
+      retention: cdk.Duration.days(30),
+    });
 
     // The MediaConvert service role reads the source bucket and writes the destination bucket via
     // object-key wildcards (source/*, destination/*) that the S3 object APIs mandate — the transcode
@@ -157,25 +198,33 @@ export class VideoOnDemand extends cdk.Stack {
       description: 'DynamoDB job-tracking table (keyed by guid).',
       value: this.storage.table.tableName,
     });
-    new cdk.CfnOutput(this, 'OrchestratorStateMachineArn', {
-      description: 'Orchestrator state machine ARN. The single per-asset execution (start it to reprocess a guid).',
-      value: this.workflow.orchestratorSmArn,
-    });
-    new cdk.CfnOutput(this, 'IngestStateMachineArn', {
-      description: 'Ingest stage state machine ARN.',
-      value: this.workflow.ingestSmArn,
-    });
-    new cdk.CfnOutput(this, 'ProcessStateMachineArn', {
-      description: 'Process (transcode) state machine ARN.',
-      value: this.workflow.processSmArn,
-    });
-    new cdk.CfnOutput(this, 'PublishStateMachineArn', {
-      description: 'Publish stage state machine ARN.',
-      value: this.workflow.publishSmArn,
-    });
-    for (const result of this.workflow.extensionResults) {
-      for (const [outputId, output] of Object.entries(result.outputs ?? {})) {
-        new cdk.CfnOutput(this, outputId, output);
+    if (foundationWorkflow) {
+      new cdk.CfnOutput(this, 'TranscodeStateMachineArn', {
+        description: 'VOD Foundation (level 1) transcode state machine ARN. The single per-asset execution.',
+        value: foundationWorkflow.transcodeSmArn,
+      });
+    }
+    if (workflow) {
+      new cdk.CfnOutput(this, 'OrchestratorStateMachineArn', {
+        description: 'Orchestrator state machine ARN. The single per-asset execution (start it to reprocess a guid).',
+        value: workflow.orchestratorSmArn,
+      });
+      new cdk.CfnOutput(this, 'IngestStateMachineArn', {
+        description: 'Ingest stage state machine ARN.',
+        value: workflow.ingestSmArn,
+      });
+      new cdk.CfnOutput(this, 'ProcessStateMachineArn', {
+        description: 'Process (transcode) state machine ARN.',
+        value: workflow.processSmArn,
+      });
+      new cdk.CfnOutput(this, 'PublishStateMachineArn', {
+        description: 'Publish stage state machine ARN.',
+        value: workflow.publishSmArn,
+      });
+      for (const result of workflow.extensionResults) {
+        for (const [outputId, output] of Object.entries(result.outputs ?? {})) {
+          new cdk.CfnOutput(this, outputId, output);
+        }
       }
     }
 
@@ -190,8 +239,28 @@ export class VideoOnDemand extends cdk.Stack {
       [SsmKey.SourceBucket]: this.storage.sourceBucket.bucketName,
       [SsmKey.DestinationBucket]: this.storage.destinationBucket.bucketName,
       [SsmKey.CloudFrontDomainName]: this.delivery.distributionDomainName,
-      [SsmKey.OrchestratorStateMachineArn]: this.workflow.orchestratorSmArn,
     };
+    if (workflow) {
+      ssmParams[SsmKey.OrchestratorStateMachineArn] = workflow.orchestratorSmArn;
+    }
+    // Mode-neutral entry machine (the one an upload starts) at every level, for smoke tests and
+    // read-only consumers that should not care which level is deployed.
+    ssmParams[SsmKey.WorkflowStateMachineArn] = foundationWorkflow
+      ? foundationWorkflow.transcodeSmArn
+      : workflow!.orchestratorSmArn;
+    // What this stack provides, at every level, so the Operator CMS (an add-on at any level) adapts its UI and
+    // follows a level change without a redeploy. Synth-time literals (deterministic JSON, fixed key order).
+    ssmParams[SsmKey.DeploymentMode] = context.deploymentMode;
+    ssmParams[SsmKey.Capabilities] = capabilitiesJson(
+      describeCapabilities(context.deploymentMode, {
+        thumbnails: context.thumbnailsProfile === 'ON',
+        packaging: context.packagingProfile !== 'OFF',
+        captions: context.captionsProfile === 'ON',
+        adMarkers: context.adMarkersProfile === 'ON',
+        perFrameMetrics: context.perFrameMetrics === 'ON',
+        extensions: context.extensions.map((e) => e.name),
+      }),
+    );
     // CMS quality-metrics rescue Lambda (companion stack): the intermediate/mezzanine bucket only exists when
     // packagingProfile=ON. Published the same optional way as SsaiHlsManifestEndpointPrefix - simply
     // absent when packaging is off, which the companion resolves tolerantly (StringParameter.valueFromLookup).
@@ -199,7 +268,7 @@ export class VideoOnDemand extends cdk.Stack {
       ssmParams[SsmKey.IntermediateBucket] = this.storage.intermediateBucket.bucketName;
     }
     // Extensions' discovery params, under the same namespace.
-    for (const result of this.workflow.extensionResults) {
+    for (const result of workflow?.extensionResults ?? []) {
       Object.assign(ssmParams, result.ssmParams ?? {});
     }
     for (const [key, value] of Object.entries(ssmParams)) {
@@ -213,7 +282,7 @@ export class VideoOnDemand extends cdk.Stack {
     }
 
     // ------------------------------------------------------------------------------------------
-    // Stack-scoped cdk-nag suppressions — the only ones that survive the v6 -> v7 rewrite.
+    // Stack-scoped cdk-nag suppressions.
     // (Dead CFR7 + the W76 "testest" suppression are removed; SF1/SF2 are satisfied by the
     // Workflow construct's logging + tracing; CFR4 is also scoped to the distribution in Delivery.)
     // ------------------------------------------------------------------------------------------

@@ -64,7 +64,7 @@ export interface CmsExtension {
 }
 
 /** Where extensions are discovered. */
-export const CMS_EXTENSIONS_DIR = path.join(__dirname, '..', 'extensions');
+const CMS_EXTENSIONS_DIR = path.join(__dirname, '..', 'extensions');
 
 /** Load every extension under `dir` (sorted by directory name). A missing directory means none. */
 export function loadCmsExtensions(dir: string = CMS_EXTENSIONS_DIR): CmsExtension[] {

@@ -1,6 +1,6 @@
 {
   "name": "@vod/contract",
-  "version": "7.0.0",
+  "version": "7.3.0",
   "description": "Cross-stack contract for Video on Demand on AWS: SSM discovery parameter names and shared deploy-time context helpers.",
   "license": "Apache-2.0",
   "private": true,

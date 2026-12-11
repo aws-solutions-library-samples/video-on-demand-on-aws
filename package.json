@@ -1,6 +1,6 @@
 {
   "name": "video-on-demand-on-aws",
-  "version": "7.0.0",
+  "version": "7.3.0",
   "description": "Guidance for Video on Demand on AWS (SO9674): npm workspaces root for the core stack and the operator CMS.",
   "license": "Apache-2.0",
   "private": true,
@@ -19,7 +19,7 @@
     "lint": "npm run lint --workspaces --if-present"
   },
   "overrides": {
-    "aws-cdk-lib": "2.268.0",
+    "aws-cdk-lib": "^2.278.0",
     "constructs": "10.6.0"
   }
 }

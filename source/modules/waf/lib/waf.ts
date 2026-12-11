@@ -12,8 +12,8 @@
  *********************************************************************************************************************/
 
 /**
- * WafConstruct — the streaming-media WAFv2 WebACL for the delivery-protection overlay
- * module.
+ * WafConstruct — the streaming-media WAFv2 WebACL for the delivery-protection companion
+ * module (level 4, Extensions).
  *
  * Builds a CLOUDFRONT-scope WebACL with `DefaultAction = Block` and up to two allow rules (allow if
  * EITHER matches):

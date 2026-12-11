@@ -4,8 +4,8 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # Interactive configuration for Guidance for Video on Demand on AWS. Writes the repo-root .env (the one deploy
-# config every stack and script reads) and creates any Secrets Manager secrets a stage needs directly. Secret
-# VALUES are never written to .env. Re-run any time: every prompt shows the saved value and Enter keeps it,
+# config every stack and script reads). An installed extension's stages may also create Secrets Manager secrets
+# (put_secret in scripts/lib/wizard.sh); secret VALUES are never written to .env. Re-run any time: every prompt shows the saved value and Enter keeps it,
 # so a re-run that only presses Enter changes nothing.
 #
 #   scripts/configure.sh                 # arrow-key menus on a terminal
@@ -24,7 +24,10 @@ if [[ ! -f "$ENV_FILE" ]]; then cp "$ROOT_DIR/.env.example" "$ENV_FILE"; FRESH_E
 
 # Companion module stacks: their stages appear only when the module is present.
 has_module() { [[ -f "$ROOT_DIR/source/modules/$1/deploy.sh" ]]; }
-BASE_STAGES=5   # Basics, Notifications and storage, Delivery (incl. the WAF allow-list), Overlays, Review
+# Level 2 (full): Basics, Operator CMS add-on, Workflow and storage, Delivery (incl. the WAF allow-list),
+# Feature flags, Review. Level 1 (foundation): the same without Feature flags (and without the Extensions stage).
+# The Operator CMS is an add-on, not a level: it is asked at every level.
+is_foundation() { [[ "$(env_get DEPLOYMENT_MODE)" == foundation ]]; }
 
 # Installed extensions: the directories under source/core/extensions and source/cms/backend/extensions (none
 # ship in this repository). The Extensions stage picks which to enable (.env VOD_EXTENSIONS, read by every app);
@@ -49,7 +52,8 @@ for f in "$ROOT_DIR"/source/core/extensions/*/configure.sh; do
 done
 # TOTAL_STAGES: the base stages, the Extensions stage (when any are installed), and the enabled extensions' own.
 count_stages() {
-  TOTAL_STAGES=$BASE_STAGES
+  if is_foundation; then TOTAL_STAGES=5; return 0; fi
+  TOTAL_STAGES=6
   if [[ ${#INSTALLED_EXTENSIONS[@]} -gt 0 ]]; then TOTAL_STAGES=$((TOTAL_STAGES + 1)); fi
   local i
   for ((i = 0; i < ${#EXT_STAGE_IDS[@]}; i++)); do
@@ -59,8 +63,9 @@ count_stages() {
 count_stages
 NEXT=("deployment/deploy.sh                                  # core stack")   # manual deploy commands
 
-STAGE_NAMES="Basics → Notifications and storage → Delivery → Overlays"
+STAGE_NAMES="Basics → Operator CMS → Workflow and storage → Delivery → Feature flags"
 if [[ ${#INSTALLED_EXTENSIONS[@]} -gt 0 ]]; then STAGE_NAMES="$STAGE_NAMES → Extensions"; fi
+if is_foundation; then STAGE_NAMES="Basics → Operator CMS → Workflow and storage → Delivery"; fi
 if [[ "$FRESH_ENV" == true ]]; then ENV_STATE="new, created from .env.example"; else ENV_STATE="existing, saved values are offered"; fi
 banner "Video on Demand on AWS · configure" \
   "Choose your deploy settings. They are saved to one .env file that every stack and script reads; nothing is deployed yet." \
@@ -69,7 +74,7 @@ banner "Video on Demand on AWS · configure" \
   "Next|scripts/deploy-wizard.sh deploys what you chose"
 
 # ── 1. Basics ────────────────────────────────────────────────────────────────────────────────
-stage "Basics: AWS access, notification email, stack name, Region, CMS"
+stage "Basics: AWS access, feature level, notification email, stack name, Region"
 # AWS access first: deploying needs working credentials with enough permissions, so say so before any questions.
 aws_access_help() {
   say "${BOLD}Sign in from another terminal, then choose Retry:${RESET}"
@@ -120,6 +125,21 @@ while :; do
   esac
 done
 say ""
+say "Choose the feature level. Level 1 is the smallest deployment; level 2 adds the staged workflow that the"
+say "feature flags (level 3) and extensions (level 4) build on. The Operator CMS is an add-on for any level."
+say "You can step up later with an in-place redeploy: buckets, CloudFront domain and playback URLs are kept."
+say ""
+choose DEPLOYMENT_MODE "Feature level" full \
+  "foundation|level 1, VOD Foundation: one transcode workflow, upload -> CMAF HLS + DASH -> CloudFront" \
+  "full|level 2, VOD on AWS: staged workflow with thumbnails, ready for feature flags and extensions"
+_PREV_TOTAL=$TOTAL_STAGES
+count_stages
+if [[ $TOTAL_STAGES != "$_PREV_TOTAL" ]]; then
+  # The level changes the stage count: redraw the Basics header so the progress bar is right from here on.
+  _STAGE_INDEX=$((_STAGE_INDEX - 1))
+  stage "Basics: feature level, notification email, stack name, Region"
+fi
+say ""
 say "Workflow notifications (asset complete or failed) are emailed here through Amazon SNS. At deploy, AWS"
 say "sends this address a subscription confirmation: click its link to start receiving them."
 say ""
@@ -145,24 +165,44 @@ choose --validate v_region AWS_REGION "AWS Region" "$REGION_DEFAULT" \
   "sa-east-1|South America (São Paulo)" \
   "__other__|type a Region code"
 export AWS_REGION AWS_DEFAULT_REGION="$AWS_REGION"
-say ""
-note "The operator web app (CMS) is a separate stack: browser upload, asset status and playback, behind a Cognito"
-note "login. scripts/deploy-wizard.sh deploys it after the core stack and emails $EMAIL a temporary password."
-true_false DEPLOY_CMS "Also deploy the operator web app (CMS)?" false
+if is_foundation; then
+  # Level 1 runs none of the level 2+ capabilities: write their defaults back, so a .env that was on level 2
+  # never trips the level 1 synth check (it rejects any of these that differs from its default).
+  for k in PACKAGING_PROFILE AD_MARKERS_PROFILE CAPTIONS_PROFILE PER_FRAME_METRICS; do write_env "$k" OFF; done
+  # Clear (not OFF) thumbnails, so a later step up to level 2 gets its default (ON) back.
+  write_env THUMBNAILS_PROFILE ""
+  write_env ENABLE_SQS false; write_env ARCHIVE_SOURCE NONE
+  write_env UPLOAD_SUFFIX_ALLOWLIST ""; write_env VOD_EXTENSIONS ""
+fi
 
-# ── 2. Notifications and storage ─────────────────────────────────────────────────────────────
-stage "Notifications and storage"
+# ── 2. Operator CMS add-on (any level) ───────────────────────────────────────────────────────
+stage "Operator CMS add-on (works at any level)"
+note "The Operator CMS is a separate stack: browser upload, asset status and playback, behind a Cognito login."
+note "It is an add-on, not a level: it works at every level and shows only what the core stack provides, so a"
+note "later level or feature flag change needs no CMS redeploy. scripts/deploy-wizard.sh deploys it after the"
+note "core stack and emails $EMAIL a temporary password."
+true_false DEPLOY_CMS "Also deploy the Operator CMS?" false
+
+# ── 3. Workflow and storage ──────────────────────────────────────────────────────────────────
+stage "Workflow and storage"
 true_false ENABLE_SNS "Email success/failure notifications (SNS)?" true
-say ""
-choose ARCHIVE_SOURCE "Archive source files after publish" NONE \
-  "NONE|keep sources in S3 Standard" \
-  "GLACIER|Glacier Flexible Retrieval: lower cost, minutes-to-hours restore" \
-  "DEEP_ARCHIVE|Glacier Deep Archive: lowest cost, up to 12 h restore"
+if ! is_foundation; then
+  say ""
+  choose ARCHIVE_SOURCE "Archive source files after publish" NONE \
+    "NONE|keep sources in S3 Standard" \
+    "GLACIER|Glacier Flexible Retrieval: lower cost, minutes-to-hours restore" \
+    "DEEP_ARCHIVE|Glacier Deep Archive: lowest cost, up to 12 h restore"
+  say ""
+  on_off THUMBNAILS_PROFILE "Poster + thumbnails for every asset (on by default at level 2)?" ON
+  on_off UPLOAD_SUFFIX_ALLOWLIST "Start a workflow only for common video file types (.mp4, .mov, .mxf, ...)?" OFF
+else
+  note "Level 1 starts a workflow only for common video file types (.mp4, .mov, .mxf, ...)."
+fi
 say ""
 ask_value --optional --validate v_pos_int DESTINATION_RETENTION_DAYS "Delete transcoded outputs after N days (blank keeps them forever)"
 write_env DESTINATION_RETENTION_DAYS "$DESTINATION_RETENTION_DAYS"
 
-# ── 3. Delivery ──────────────────────────────────────────────────────────────────────────────
+# ── 4. Delivery ──────────────────────────────────────────────────────────────────────────────
 stage "Delivery (CloudFront) and viewer access"
 choose PRICE_CLASS "CloudFront price class (which edge locations serve viewers)" PriceClass_All \
   "PriceClass_100|North America and Europe: lowest cost" \
@@ -242,20 +282,21 @@ elif [[ "$UPLOAD_STATE" == yes ]]; then
   note "Kept the saved upload CORS origins unchanged."
 fi
 
-# ── 4. Overlays ──────────────────────────────────────────────────────────────────────────────
-stage "Opt-in overlays (each leaves the default template unchanged when OFF)"
-note "Docs: README.md (Configuration)."
-if has_module ssai; then note "The SSAI module needs Multi-format packaging and SCTE-35 ad markers both ON."; fi
-say ""
-on_off PACKAGING_PROFILE "Multi-format packaging (HLS/TS + CMAF-HLS + DASH)?" OFF
-on_off AD_MARKERS_PROFILE "SCTE-35 ad markers from <source>.esam.xml sidecars?" OFF
-on_off CAPTIONS_PROFILE "WebVTT/IMSC captions from <source>.vtt sidecars?" OFF
-on_off PER_FRAME_METRICS "Per-frame quality metrics (VMAF/QVBR/SHOT_CHANGE; adds encode time)?" OFF
-on_off THUMBNAILS_PROFILE "Poster + thumbnails?" ON
+# ── 5. Feature flags (level 3) ───────────────────────────────────────────────────────────────
+if ! is_foundation; then
+  stage "Feature flags, level 3 (each leaves the default template unchanged when OFF)"
+  note "Docs: README.md (Configuration)."
+  if has_module ssai; then note "The SSAI companion module needs Multi-format packaging and SCTE-35 ad markers both ON."; fi
+  say ""
+  on_off PACKAGING_PROFILE "Multi-format packaging (HLS/TS + CMAF-HLS + DASH)?" OFF
+  on_off AD_MARKERS_PROFILE "SCTE-35 ad markers from <source>.esam.xml sidecars?" OFF
+  on_off CAPTIONS_PROFILE "WebVTT/IMSC captions from <source>.vtt sidecars?" OFF
+  on_off PER_FRAME_METRICS "Per-frame quality metrics (VMAF/QVBR/SHOT_CHANGE; adds encode time)?" OFF
+fi
 
-# ── Extensions ───────────────────────────────────────────────────────────────────────────────
-if [[ ${#INSTALLED_EXTENSIONS[@]} -gt 0 ]]; then
-  stage "Extensions (installed in this tree)"
+# ── Extensions (level 4) ─────────────────────────────────────────────────────────────────────
+if [[ ${#INSTALLED_EXTENSIONS[@]} -gt 0 ]] && ! is_foundation; then
+  stage "Extensions, level 4 (installed in this tree)"
   note "Each enabled extension is turned on for every app (core stack + CMS) through VOD_EXTENSIONS in .env."
   say ""
   ENABLED=(); ans=""
@@ -268,7 +309,7 @@ if [[ ${#INSTALLED_EXTENSIONS[@]} -gt 0 ]]; then
   count_stages
 fi
 for ((i = 0; i < ${#EXT_STAGE_IDS[@]}; i++)); do
-  if extension_on "${EXT_STAGE_IDS[$i]}"; then "${EXT_STAGE_FNS[$i]}"; fi
+  if ! is_foundation && extension_on "${EXT_STAGE_IDS[$i]}"; then "${EXT_STAGE_FNS[$i]}"; fi
 done
 
 
@@ -280,13 +321,20 @@ row() {
   if [[ -n "$v" ]]; then printf '    %-28s %s\n' "$1" "$v"
   else printf '    %-28s %s%s%s\n' "$1" "$DIM" "${2:-(not set)}${2:+ (default)}" "$RESET"; fi
 }
-say "${BOLD}Basics${RESET}";   row EMAIL; row STACK_NAME VideoOnDemand; row AWS_REGION; row DEPLOY_CMS false
-say "${BOLD}Workflow${RESET}"; row ENABLE_SNS true; row ENABLE_SQS false; row ARCHIVE_SOURCE NONE; row DESTINATION_RETENTION_DAYS "keep forever"
+if is_foundation; then LEVEL_LINE="level 1, VOD Foundation"; else LEVEL_LINE="level 2, VOD on AWS"; fi
+say "${BOLD}Feature level${RESET}"; printf '    %-28s %s\n' DEPLOYMENT_MODE "$(v=$(env_get DEPLOYMENT_MODE); echo "${v:-full}") ($LEVEL_LINE)"
+say "${BOLD}Basics${RESET}";   row EMAIL; row STACK_NAME VideoOnDemand; row AWS_REGION
+say "${BOLD}Add-ons${RESET}";  row DEPLOY_CMS false
+say "${BOLD}Workflow${RESET}"; row ENABLE_SNS true
+if ! is_foundation; then row ENABLE_SQS false; row ARCHIVE_SOURCE NONE; row THUMBNAILS_PROFILE ON; row UPLOAD_SUFFIX_ALLOWLIST OFF; fi
+row DESTINATION_RETENTION_DAYS "keep forever"
 say "${BOLD}Delivery${RESET}"; row PRICE_CLASS PriceClass_All; row GEO_RESTRICTION "none"; row WAF_WEB_ACL_ARN "none"
 if has_module waf; then row WAF_ALLOWED_COUNTRIES "none"; row WAF_ALLOWED_IPS "none"; fi
 row UPLOAD_CORS_ORIGINS "none"
-say "${BOLD}Overlays${RESET}"; row PACKAGING_PROFILE OFF; row AD_MARKERS_PROFILE OFF; row CAPTIONS_PROFILE OFF; row PER_FRAME_METRICS OFF; row THUMBNAILS_PROFILE ON
-if [[ ${#INSTALLED_EXTENSIONS[@]} -gt 0 ]]; then say "${BOLD}Extensions${RESET}"; row VOD_EXTENSIONS "none"; fi
+if ! is_foundation; then
+  say "${BOLD}Feature flags${RESET}"; row PACKAGING_PROFILE OFF; row AD_MARKERS_PROFILE OFF; row CAPTIONS_PROFILE OFF; row PER_FRAME_METRICS OFF
+  if [[ ${#INSTALLED_EXTENSIONS[@]} -gt 0 ]]; then say "${BOLD}Extensions${RESET}"; row VOD_EXTENSIONS "none"; fi
+fi
 say ""
 show_changes
 (( ${#WRITTEN_SECRET[@]} )) && note "Secrets created/updated: ${WRITTEN_SECRET[*]}"
@@ -303,9 +351,9 @@ case "$NEXT_STEP" in
     say "Deploy in this order:"
     for c in "${NEXT[@]}"; do step "$c"; done
     if [[ "$(env_get DEPLOY_CMS)" == true ]]; then
-      step "source/cms/scripts/deploy-all.sh vod-cms $(v=$(env_get CMS_ENVIRONMENT); echo "${v:-prod}")         # operator CMS (then create a Cognito user)"
+      step "source/cms/scripts/deploy-all.sh vod-cms $(v=$(env_get CMS_ENVIRONMENT); echo "${v:-prod}")         # Operator CMS (then create a Cognito user)"
     fi
-    if has_module ssai; then
+    if ! is_foundation && has_module ssai; then
       note "Optional: source/modules/ssai/deploy.sh (needs PACKAGING_PROFILE + AD_MARKERS_PROFILE ON)"
     fi
     ;;

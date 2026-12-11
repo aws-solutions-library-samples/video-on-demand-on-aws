@@ -5,7 +5,7 @@ import { type RefObject, useEffect } from 'react';
 
 /**
  * Mark the player ready WITHOUT autostarting playback. The operator presses play (every <video> is
- * rendered with `controls`). Kept as a shared helper so all three players behave identically.
+ * rendered with `controls`). Kept as a shared helper so both players (HLS and DASH) behave identically.
  */
 export function markReady(setStatus: (s: string) => void): void {
   setStatus('Ready — press play');

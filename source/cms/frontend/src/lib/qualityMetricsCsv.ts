@@ -1,7 +1,7 @@
 /*
  * Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved. Apache-2.0.
  *
- * parser for MediaConvert per-frame quality-metric CSVs (VMAF/QVBR/SHOT_CHANGE etc.). Format
+ * parser for MediaConvert per-frame quality-metric CSVs (VMAF/QVBR etc.). Format
  * (confirmed against AWS's MediaConvert docs): a `Display_ID,Value` header, one row per frame, then
  * three trailing summary lines that are NOT CSV rows:
  *
@@ -13,7 +13,7 @@
  *   Min: 34.19
  *   Max: 100.00
  *
- * Only used for native GA-mode `.csv` files (the manifest's `format: "csv"` entries) — packaging-mode
+ * Only used for native `.csv` files (packaging OFF) (the manifest's `format: "csv"` entries) — packaging-mode
  * assets get pre-parsed `.json` from the quality-metrics rescue Lambda and skip this entirely. Runs client-side
  * against the full file (no downsampling) — this feature's expected usage is low enough that slower
  * parsing/charting on a very long asset is an acceptable trade-off for full fidelity.
@@ -66,8 +66,7 @@ export function parseQualityMetricsCsv(text: string): ParsedQualityMetricCsv {
  * Netflix's libvmaf applies for its `harmonic_mean` pooling: HM = n / Σ(1/(vᵢ+1)) − 1.
  *
  * The +1 / −1 offset is deliberate, not a fudge: a plain harmonic mean n / Σ(1/vᵢ) divides by
- * zero the moment any single frame scores 0 (common for VMAF's hardest frames, and the norm for
- * SHOT_CHANGE which is 0/1), and it is undefined for negative values. Shifting every value up by 1
+ * zero the moment any single frame scores 0 (common for VMAF's hardest frames), and it is undefined for negative values. Shifting every value up by 1
  * before taking the reciprocal and shifting the result back down by 1 keeps the denominator finite
  * for the [0, ∞) range these metrics live in, and reproduces exactly the harmonic-mean figure the
  * VMAF tool itself reports. Returns null for an empty series.

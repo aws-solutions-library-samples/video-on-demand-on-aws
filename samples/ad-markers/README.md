@@ -1,6 +1,6 @@
-# Ad-marker sidecar samples (`adMarkersProfile` overlay)
+# Ad-marker sidecar samples (`adMarkersProfile` feature flag)
 
-The ad-markers overlay (`-c adMarkersProfile=ON`) inserts SCTE-35 ad-break markers into an asset's
+The ad-markers feature flag (`-c adMarkersProfile=ON`) inserts SCTE-35 ad-break markers into an asset's
 outputs when a per-asset **ESAM SCC XML sidecar** accompanies the source video in the source bucket.
 
 ## Naming convention

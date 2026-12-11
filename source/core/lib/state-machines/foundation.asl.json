@@ -1,0 +1,772 @@
+{
+  "Comment": "VOD Foundation (level 1) transcode workflow (native integrations, no Lambda): one state machine per asset. Triggered by S3 -> EventBridge 'Object Created', it derives the deterministic guid, creates the DynamoDB item, probes the source, picks the sd|hd|uhd tier from the probed video height, runs one static-CMAF (HLS + DASH) MediaConvert job via createJob.sync and records the playback URLs. The item, output layout under <guid>/ and playback URLs match the level 2 workflow, so stepping up keeps every asset. A single failure path records workflowStatus=Error and sends the SNS failure notice.",
+  "StartAt": "Generate GUID",
+  "States": {
+    "Generate GUID": {
+      "Type": "Pass",
+      "Comment": "Derive the deterministic asset guid (SHA-256 of the S3 key + versionId) so a duplicate S3 event for the same object version maps to the same item, plus the fields every workflow records.",
+      "Parameters": {
+        "guid.$": "States.Hash(States.Format('{}/{}', $.detail.object.key, $.detail.object['version-id']), 'SHA-256')",
+        "startTime.$": "$$.State.EnteredTime",
+        "workflowName": "${STACK_NAME}",
+        "srcBucket.$": "$.detail.bucket.name",
+        "srcVideo.$": "$.detail.object.key",
+        "fileUri.$": "States.Format('s3://{}/{}', $.detail.bucket.name, $.detail.object.key)",
+        "workflowExecutionArn.$": "$$.Execution.Id"
+      },
+      "ResultPath": "$",
+      "Next": "Load Job Config"
+    },
+    "Load Job Config": {
+      "Type": "Pass",
+      "Comment": "Level 1 job config: notifications only (archive, SQS and feature flags need level 2).",
+      "Parameters": {
+        "enableSns": "${ENABLE_SNS}"
+      },
+      "ResultPath": "$.config",
+      "Next": "Record Started"
+    },
+    "Record Started": {
+      "Type": "Task",
+      "Comment": "Create the DynamoDB item with the same shape the level 2 Orchestrator writes. Conditional on attribute_not_exists(guid): a duplicate S3 event short-circuits to Duplicate Skipped.",
+      "Resource": "arn:aws:states:::dynamodb:putItem",
+      "TimeoutSeconds": 15,
+      "Parameters": {
+        "TableName": "${DYNAMODB_TABLE}",
+        "ConditionExpression": "attribute_not_exists(guid)",
+        "Item": {
+          "guid": {
+            "S.$": "$.guid"
+          },
+          "srcBucket": {
+            "S.$": "$.srcBucket"
+          },
+          "srcVideo": {
+            "S.$": "$.srcVideo"
+          },
+          "startTime": {
+            "S.$": "$.startTime"
+          },
+          "workflowName": {
+            "S": "${STACK_NAME}"
+          },
+          "workflowStatus": {
+            "S": "Ingest"
+          },
+          "archiveSource": {
+            "S": "NONE"
+          },
+          "workflowExecutionArn": {
+            "S.$": "$.workflowExecutionArn"
+          }
+        }
+      },
+      "ResultPath": null,
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "DynamoDB.ThrottlingException",
+            "DynamoDB.InternalServerErrorException",
+            "DynamoDB.ProvisionedThroughputExceededException"
+          ],
+          "IntervalSeconds": 2,
+          "BackoffRate": 2,
+          "MaxAttempts": 3
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "DynamoDB.ConditionalCheckFailedException"
+          ],
+          "Next": "Duplicate Skipped"
+        },
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "Set Ingest Error"
+        }
+      ],
+      "Next": "Probe"
+    },
+    "Duplicate Skipped": {
+      "Type": "Succeed",
+      "Comment": "This object version was already processed (or is in progress); nothing to do."
+    },
+    "Probe": {
+      "Type": "Task",
+      "Comment": "Read source metadata (resolution, codec, duration) via the MediaConvert Probe API. Video-track selection and height extraction happen in the Process state machine.",
+      "Resource": "arn:aws:states:::aws-sdk:mediaconvert:probe",
+      "TimeoutSeconds": 60,
+      "Parameters": {
+        "InputFiles": [
+          {
+            "FileUrl.$": "$.fileUri"
+          }
+        ]
+      },
+      "ResultPath": "$.probe",
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "MediaConvert.TooManyRequestsException"
+          ],
+          "IntervalSeconds": 5,
+          "BackoffRate": 2,
+          "MaxAttempts": 5
+        },
+        {
+          "ErrorEquals": [
+            "MediaConvert.InternalServerErrorException",
+            "MediaConvert.ConflictException"
+          ],
+          "IntervalSeconds": 15,
+          "BackoffRate": 2,
+          "MaxAttempts": 3
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "Set Ingest Error"
+        }
+      ],
+      "Next": "Record Ingest"
+    },
+    "Record Ingest": {
+      "Type": "Task",
+      "Comment": "Attach the probe result to the DynamoDB item (created by the orchestrator) with the native updateItem integration (no Lambda). Keyed on the guid partition key.",
+      "Resource": "arn:aws:states:::dynamodb:updateItem",
+      "TimeoutSeconds": 15,
+      "Parameters": {
+        "TableName": "${DYNAMODB_TABLE}",
+        "Key": {
+          "guid": {
+            "S.$": "$.guid"
+          }
+        },
+        "UpdateExpression": "SET probe = :p",
+        "ExpressionAttributeValues": {
+          ":p": {
+            "S.$": "States.JsonToString($.probe)"
+          }
+        }
+      },
+      "ResultPath": null,
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "DynamoDB.ThrottlingException",
+            "DynamoDB.InternalServerErrorException",
+            "DynamoDB.ProvisionedThroughputExceededException"
+          ],
+          "IntervalSeconds": 2,
+          "BackoffRate": 2,
+          "MaxAttempts": 3
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "Set Ingest Error"
+        }
+      ],
+      "Next": "Extract Video Metadata"
+    },
+    "Extract Video Metadata": {
+      "Type": "Pass",
+      "QueryLanguage": "JSONata",
+      "Comment": "MediaConvert Probe does not guarantee the video track is first in Tracks[] (e.g. audio-first MP4s list audio at index 0), so a fixed Tracks[0] path can miss the video. Select the track whose TrackType is 'video' and normalize its height into $.videoHeight; the tier Choice reads $.videoHeight so it works regardless of track order. When no video track is present the field is absent, routing to Unsupported Source.",
+      "Output": "{% $merge([$states.input, {'videoHeight': ([$states.input.probe.ProbeResults[0].Container.Tracks[TrackType = 'video'].VideoProperties.Height])[0]}]) %}",
+      "Next": "Check Video Track"
+    },
+    "Check Video Track": {
+      "Type": "Choice",
+      "Comment": "Only proceed for probe results that contain a decodable video track (height normalized by Extract Video Metadata).",
+      "Choices": [
+        {
+          "Variable": "$.videoHeight",
+          "IsPresent": true,
+          "Next": "Choose Tier"
+        }
+      ],
+      "Default": "Unsupported Source"
+    },
+    "Choose Tier": {
+      "Type": "Choice",
+      "Comment": "Map source to a quality tier by probed height - SD below 720 (e.g. 480/576), HD from 720 up to 1080 (< 1440), UHD at 1440 and above (the Default). Three static per-tier templates are kept so each can carry a tier-appropriate maxAbrBitrate / max-resolution ceiling. (FUTURE - 'per-title encoding': a per-asset tier/ladder selection driven by source metadata, replacing the removed stack-wide tierOverride switch.)",
+      "Choices": [
+        {
+          "Variable": "$.videoHeight",
+          "NumericLessThan": 720,
+          "Next": "Tier SD"
+        },
+        {
+          "Variable": "$.videoHeight",
+          "NumericLessThan": 1440,
+          "Next": "Tier HD"
+        }
+      ],
+      "Default": "Tier UHD"
+    },
+    "Tier SD": {
+      "Type": "Pass",
+      "Result": "sd",
+      "ResultPath": "$.tier",
+      "Next": "Record Encoding SD"
+    },
+    "Tier HD": {
+      "Type": "Pass",
+      "Result": "hd",
+      "ResultPath": "$.tier",
+      "Next": "Record Encoding HD"
+    },
+    "Tier UHD": {
+      "Type": "Pass",
+      "Result": "uhd",
+      "ResultPath": "$.tier",
+      "Next": "Record Encoding UHD"
+    },
+    "Unsupported Source": {
+      "Type": "Pass",
+      "Comment": "Set an error object for the Fail state (and, in turn, the orchestrator) when the upload has no probeable video track.",
+      "Parameters": {
+        "Error": "UnsupportedSource",
+        "Cause": "The uploaded object does not contain a probeable video track."
+      },
+      "ResultPath": "$.error",
+      "Next": "Set Process Error"
+    },
+    "Record Encoding SD": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::dynamodb:updateItem",
+      "TimeoutSeconds": 15,
+      "Comment": "Mark the asset Encoding and record the probed height and tier before the encode starts.",
+      "Parameters": {
+        "TableName": "${DYNAMODB_TABLE}",
+        "Key": {
+          "guid": {
+            "S.$": "$.guid"
+          }
+        },
+        "UpdateExpression": "SET workflowStatus = :s, srcHeight = :h, tier = :tr",
+        "ExpressionAttributeValues": {
+          ":s": {
+            "S": "Encoding"
+          },
+          ":h": {
+            "N.$": "States.Format('{}', $.videoHeight)"
+          },
+          ":tr": {
+            "S.$": "$.tier"
+          }
+        }
+      },
+      "ResultPath": null,
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "DynamoDB.ThrottlingException",
+            "DynamoDB.InternalServerErrorException",
+            "DynamoDB.ProvisionedThroughputExceededException"
+          ],
+          "IntervalSeconds": 2,
+          "BackoffRate": 2,
+          "MaxAttempts": 3
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "Set Process Error"
+        }
+      ],
+      "Next": "Encode SD"
+    },
+    "Encode SD": {
+      "Type": "Task",
+      "Comment": "Submit the SD MediaConvert job and block to completion via the optimized createJob.sync integration. The JOB_SETTINGS_SD placeholder is replaced at synth time with the full sd MediaConvert Settings object (single CMAF HLS+DASH output group, Automated ABR, QVBR + MULTI_PASS_HQ; video + audio only - captions need the level 3 captionsProfile feature flag); that injected object carries the runtime FileInput (source URI) and CMAF Destination (s3://.../<guid>/index) reference paths.",
+      "Resource": "arn:aws:states:::mediaconvert:createJob.sync",
+      "TimeoutSeconds": 3600,
+      "Parameters": {
+        "Role": "${MEDIACONVERT_ROLE_ARN}",
+        "Queue": "${MEDIACONVERT_QUEUE_ARN}",
+        "UserMetadata": {
+          "guid.$": "$.guid",
+          "workflow": "${STACK_NAME}"
+        },
+        "Tags": {
+          "SolutionId": "SO9674"
+        },
+        "Settings": "${JOB_SETTINGS_SD}"
+      },
+      "ResultPath": "$.jobOutput",
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "MediaConvert.TooManyRequestsException"
+          ],
+          "IntervalSeconds": 5,
+          "BackoffRate": 2,
+          "MaxAttempts": 5
+        },
+        {
+          "ErrorEquals": [
+            "MediaConvert.InternalServerErrorException",
+            "MediaConvert.ConflictException"
+          ],
+          "IntervalSeconds": 15,
+          "BackoffRate": 2,
+          "MaxAttempts": 3
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "Set Process Error"
+        }
+      ],
+      "Next": "Build Playback URLs"
+    },
+    "Record Encoding HD": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::dynamodb:updateItem",
+      "TimeoutSeconds": 15,
+      "Comment": "Mark the asset Encoding and record the probed height and tier before the encode starts.",
+      "Parameters": {
+        "TableName": "${DYNAMODB_TABLE}",
+        "Key": {
+          "guid": {
+            "S.$": "$.guid"
+          }
+        },
+        "UpdateExpression": "SET workflowStatus = :s, srcHeight = :h, tier = :tr",
+        "ExpressionAttributeValues": {
+          ":s": {
+            "S": "Encoding"
+          },
+          ":h": {
+            "N.$": "States.Format('{}', $.videoHeight)"
+          },
+          ":tr": {
+            "S.$": "$.tier"
+          }
+        }
+      },
+      "ResultPath": null,
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "DynamoDB.ThrottlingException",
+            "DynamoDB.InternalServerErrorException",
+            "DynamoDB.ProvisionedThroughputExceededException"
+          ],
+          "IntervalSeconds": 2,
+          "BackoffRate": 2,
+          "MaxAttempts": 3
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "Set Process Error"
+        }
+      ],
+      "Next": "Encode HD"
+    },
+    "Encode HD": {
+      "Type": "Task",
+      "Comment": "Submit the HD MediaConvert job (createJob.sync). The JOB_SETTINGS_HD placeholder is the injected hd Settings object (see Encode SD).",
+      "Resource": "arn:aws:states:::mediaconvert:createJob.sync",
+      "TimeoutSeconds": 7200,
+      "Parameters": {
+        "Role": "${MEDIACONVERT_ROLE_ARN}",
+        "Queue": "${MEDIACONVERT_QUEUE_ARN}",
+        "UserMetadata": {
+          "guid.$": "$.guid",
+          "workflow": "${STACK_NAME}"
+        },
+        "Tags": {
+          "SolutionId": "SO9674"
+        },
+        "Settings": "${JOB_SETTINGS_HD}"
+      },
+      "ResultPath": "$.jobOutput",
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "MediaConvert.TooManyRequestsException"
+          ],
+          "IntervalSeconds": 5,
+          "BackoffRate": 2,
+          "MaxAttempts": 5
+        },
+        {
+          "ErrorEquals": [
+            "MediaConvert.InternalServerErrorException",
+            "MediaConvert.ConflictException"
+          ],
+          "IntervalSeconds": 15,
+          "BackoffRate": 2,
+          "MaxAttempts": 3
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "Set Process Error"
+        }
+      ],
+      "Next": "Build Playback URLs"
+    },
+    "Record Encoding UHD": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::dynamodb:updateItem",
+      "TimeoutSeconds": 15,
+      "Comment": "Mark the asset Encoding and record the probed height and tier before the encode starts.",
+      "Parameters": {
+        "TableName": "${DYNAMODB_TABLE}",
+        "Key": {
+          "guid": {
+            "S.$": "$.guid"
+          }
+        },
+        "UpdateExpression": "SET workflowStatus = :s, srcHeight = :h, tier = :tr",
+        "ExpressionAttributeValues": {
+          ":s": {
+            "S": "Encoding"
+          },
+          ":h": {
+            "N.$": "States.Format('{}', $.videoHeight)"
+          },
+          ":tr": {
+            "S.$": "$.tier"
+          }
+        }
+      },
+      "ResultPath": null,
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "DynamoDB.ThrottlingException",
+            "DynamoDB.InternalServerErrorException",
+            "DynamoDB.ProvisionedThroughputExceededException"
+          ],
+          "IntervalSeconds": 2,
+          "BackoffRate": 2,
+          "MaxAttempts": 3
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "Set Process Error"
+        }
+      ],
+      "Next": "Encode UHD"
+    },
+    "Encode UHD": {
+      "Type": "Task",
+      "Comment": "Submit the UHD MediaConvert job (createJob.sync). The JOB_SETTINGS_UHD placeholder is the injected uhd Settings object (see Encode SD).",
+      "Resource": "arn:aws:states:::mediaconvert:createJob.sync",
+      "TimeoutSeconds": 14400,
+      "Parameters": {
+        "Role": "${MEDIACONVERT_ROLE_ARN}",
+        "Queue": "${MEDIACONVERT_QUEUE_ARN}",
+        "UserMetadata": {
+          "guid.$": "$.guid",
+          "workflow": "${STACK_NAME}"
+        },
+        "Tags": {
+          "SolutionId": "SO9674"
+        },
+        "Settings": "${JOB_SETTINGS_UHD}"
+      },
+      "ResultPath": "$.jobOutput",
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "MediaConvert.TooManyRequestsException"
+          ],
+          "IntervalSeconds": 5,
+          "BackoffRate": 2,
+          "MaxAttempts": 5
+        },
+        {
+          "ErrorEquals": [
+            "MediaConvert.InternalServerErrorException",
+            "MediaConvert.ConflictException"
+          ],
+          "IntervalSeconds": 15,
+          "BackoffRate": 2,
+          "MaxAttempts": 3
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "Set Process Error"
+        }
+      ],
+      "Next": "Build Playback URLs"
+    },
+    "Build Playback URLs": {
+      "Type": "Pass",
+      "Comment": "Derive the CloudFront HLS/DASH playback URLs and the S3-relative manifest keys from the deterministic destination (s3://<dest>/<guid>/index). No GetJob call and no Lambda are needed - the destination naming is a contract with the injected JOB_SETTINGS_* Settings object (CMAF base name 'index'). Passes toggles and identifiers forward to Publish.",
+      "Parameters": {
+        "guid.$": "$.guid",
+        "srcBucket.$": "$.srcBucket",
+        "srcVideo.$": "$.srcVideo",
+        "fileUri.$": "$.fileUri",
+        "destBucket": "${DESTINATION_BUCKET}",
+        "startTime.$": "$.startTime",
+        "workflowName.$": "$.workflowName",
+        "config.$": "$.config",
+        "tier.$": "$.tier",
+        "videoHeight.$": "$.videoHeight",
+        "encodeJobId.$": "$.jobOutput.Job.Id",
+        "hlsManifest.$": "States.Format('{}/index.m3u8', $.guid)",
+        "dashManifest.$": "States.Format('{}/index.mpd', $.guid)",
+        "hlsUrl.$": "States.Format('https://${CLOUDFRONT_DOMAIN}/{}/index.m3u8', $.guid)",
+        "dashUrl.$": "States.Format('https://${CLOUDFRONT_DOMAIN}/{}/index.mpd', $.guid)",
+        "destinationS3.$": "States.Format('s3://${DESTINATION_BUCKET}/{}/', $.guid)",
+        "outputsSummary.$": "States.Format('HLS:  https://${CLOUDFRONT_DOMAIN}/{}/index.m3u8\nDASH: https://${CLOUDFRONT_DOMAIN}/{}/index.mpd', $.guid, $.guid)"
+      },
+      "ResultPath": "$",
+      "Next": "Record Complete"
+    },
+    "Record Complete": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::dynamodb:updateItem",
+      "TimeoutSeconds": 15,
+      "Comment": "Record the job, the playback URLs and Complete on the item (same attributes as the level 2 Process + Publish stages).",
+      "Parameters": {
+        "TableName": "${DYNAMODB_TABLE}",
+        "Key": {
+          "guid": {
+            "S.$": "$.guid"
+          }
+        },
+        "UpdateExpression": "SET workflowStatus = :s, encodeJobId = :j, hlsUrl = :hls, dashUrl = :dash, hlsManifest = :hlsm, dashManifest = :dashm, endTime = :e",
+        "ExpressionAttributeValues": {
+          ":s": {
+            "S": "Complete"
+          },
+          ":j": {
+            "S.$": "$.encodeJobId"
+          },
+          ":hls": {
+            "S.$": "$.hlsUrl"
+          },
+          ":dash": {
+            "S.$": "$.dashUrl"
+          },
+          ":hlsm": {
+            "S.$": "$.hlsManifest"
+          },
+          ":dashm": {
+            "S.$": "$.dashManifest"
+          },
+          ":e": {
+            "S.$": "$$.State.EnteredTime"
+          }
+        }
+      },
+      "ResultPath": null,
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "DynamoDB.ThrottlingException",
+            "DynamoDB.InternalServerErrorException",
+            "DynamoDB.ProvisionedThroughputExceededException"
+          ],
+          "IntervalSeconds": 2,
+          "BackoffRate": 2,
+          "MaxAttempts": 3
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "Set Publish Error"
+        }
+      ],
+      "Next": "SNS Choice"
+    },
+    "SNS Choice": {
+      "Type": "Choice",
+      "Comment": "Publish the completion notification only when SNS is enabled. $.config.enableSns is carried through from the orchestrator.",
+      "Choices": [
+        {
+          "Variable": "$.config.enableSns",
+          "StringEquals": "true",
+          "Next": "Notify Success"
+        }
+      ],
+      "Default": "Workflow Complete"
+    },
+    "Notify Success": {
+      "Type": "Task",
+      "Comment": "Best effort: a notification failure does not flip a Complete asset.",
+      "Resource": "arn:aws:states:::sns:publish",
+      "TimeoutSeconds": 15,
+      "Parameters": {
+        "TopicArn": "${SNS_TOPIC_ARN}",
+        "Subject.$": "States.Format('{}: VOD job COMPLETE', '${STACK_NAME}')",
+        "Message.$": "States.Format('Video \"{}\" is ready.\n\n{}\n\nGUID: {}', $.srcVideo, $.outputsSummary, $.guid)"
+      },
+      "ResultPath": "$.snsResult",
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "IntervalSeconds": 3,
+          "BackoffRate": 2,
+          "MaxAttempts": 3
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.snsError",
+          "Next": "Workflow Complete"
+        }
+      ],
+      "Next": "Workflow Complete"
+    },
+    "Workflow Complete": {
+      "Type": "Succeed"
+    },
+    "Set Ingest Error": {
+      "Type": "Pass",
+      "Comment": "Tag the failing stage so the single Record Failure state can persist which stage failed.",
+      "Result": "Ingest",
+      "ResultPath": "$.errorStage",
+      "Next": "Record Failure"
+    },
+    "Set Process Error": {
+      "Type": "Pass",
+      "Result": "Process",
+      "ResultPath": "$.errorStage",
+      "Next": "Record Failure"
+    },
+    "Set Publish Error": {
+      "Type": "Pass",
+      "Result": "Publish",
+      "ResultPath": "$.errorStage",
+      "Next": "Record Failure"
+    },
+    "Record Failure": {
+      "Type": "Task",
+      "Comment": "Single centralized failure write (native updateItem, no Lambda): set workflowStatus=Error with the failing stage, a captured error message, and the end time. UpdateItem upserts, so this succeeds even if Record Started itself failed. Keyed on the guid partition key.",
+      "Resource": "arn:aws:states:::dynamodb:updateItem",
+      "TimeoutSeconds": 15,
+      "Parameters": {
+        "TableName": "${DYNAMODB_TABLE}",
+        "Key": {
+          "guid": {
+            "S.$": "$.guid"
+          }
+        },
+        "UpdateExpression": "SET workflowStatus = :s, errorStage = :st, errorMessage = :m, endTime = :e",
+        "ExpressionAttributeValues": {
+          ":s": {
+            "S": "Error"
+          },
+          ":st": {
+            "S.$": "$.errorStage"
+          },
+          ":m": {
+            "S.$": "States.Format('{}: {}', $.error.Error, $.error.Cause)"
+          },
+          ":e": {
+            "S.$": "$$.State.EnteredTime"
+          }
+        }
+      },
+      "ResultPath": null,
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "DynamoDB.ThrottlingException",
+            "DynamoDB.InternalServerErrorException",
+            "DynamoDB.ProvisionedThroughputExceededException"
+          ],
+          "IntervalSeconds": 2,
+          "BackoffRate": 2,
+          "MaxAttempts": 3
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.recordError",
+          "Next": "Notify Failure"
+        }
+      ],
+      "Next": "Notify Failure"
+    },
+    "Notify Failure": {
+      "Type": "Task",
+      "Comment": "The one workflow error notification (native SNS publish). Always fires on the failure path, regardless of enableSns.",
+      "Resource": "arn:aws:states:::sns:publish",
+      "TimeoutSeconds": 15,
+      "Parameters": {
+        "TopicArn": "${SNS_TOPIC_ARN}",
+        "Subject.$": "States.Format('{}: VOD workflow ERROR', '${STACK_NAME}')",
+        "Message.$": "States.Format('VOD workflow failed for \"{}\" at the {} stage.\n\nGUID: {}\nError: {}\nCause: {}', $.srcVideo, $.errorStage, $.guid, $.error.Error, $.error.Cause)"
+      },
+      "ResultPath": "$.snsFailure",
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "IntervalSeconds": 3,
+          "BackoffRate": 2,
+          "MaxAttempts": 3
+        }
+      ],
+      "Next": "Workflow Failed"
+    },
+    "Workflow Failed": {
+      "Type": "Fail",
+      "Error": "VodWorkflowFailed",
+      "Cause": "The VOD workflow failed. See the DynamoDB item (workflowStatus=Error), the SNS error notification, and the execution history for details."
+    }
+  }
+}

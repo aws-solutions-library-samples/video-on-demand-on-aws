@@ -6,13 +6,28 @@
  */
 export interface CmsConfig {
   region: string | null;
-  cloudFrontDomain: string | null;
-  sourceBucket: string | null;
-  tableConfigured: boolean;
   /** The VOD core stack this CMS reads (its `/<stackName>/` SSM namespace). */
   stackName: string | null;
   /** The enabled CMS extensions (from `.env` VOD_EXTENSIONS); the UI loads only these. */
   extensions?: string[];
+  /** The core stack's deployment mode (`/<stack>/DeploymentMode`); null/absent on an older core stack. */
+  deploymentMode?: 'full' | 'foundation' | null;
+  /** The core stack's feature level (1-4); null/absent on an older core stack. */
+  level?: number | null;
+  /** What the core stack provides (`/<stack>/Capabilities`); null/absent on an older core stack = show everything. */
+  capabilities?: CoreCapabilities | null;
+}
+
+/** The core stack's published capabilities (SSM `/<stack>/Capabilities`, returned on `GET /config`). */
+export interface CoreCapabilities {
+  level: number;
+  deploymentMode: 'full' | 'foundation';
+  thumbnails: boolean;
+  packaging: boolean;
+  captions: boolean;
+  adMarkers: boolean;
+  perFrameMetrics: boolean;
+  extensions: string[];
 }
 
 export interface Asset {
@@ -26,36 +41,33 @@ export interface Asset {
   archiveSource: string | null;
   hasAdBreaks: boolean;
   qualityMetrics: string[];
-  errorStage?: string | null;
-  /** Poster image URL (first FRAME_CAPTURE JPEG) from the thumbnails overlay; null when not generated. Returned in the list + detail shapes. */
+  /** Poster image URL (first FRAME_CAPTURE JPEG) from the thumbnails feature flag; null when not generated. Returned in the list + detail shapes. */
   posterUrl?: string | null;
   // detail-only
   hlsUrl?: string | null;
   dashUrl?: string | null;
   cmafUrl?: string | null;
-  /** MediaTailor SSAI playback URL for the HLS/TS rendition; null when the SSAI overlay isn't deployed. */
+  /** MediaTailor SSAI playback URL for the HLS/TS rendition; null when the SSAI companion module isn't deployed. */
   ssaiHlsUrl?: string | null;
   orchestratorExecutionArn?: string | null;
-  qualityMetricsPrefix?: string | null;
   /** CloudFront URL prefix of the FRAME_CAPTURE thumbnail JPEGs (`<guid>/thumbnails/`); null when absent. */
   thumbnailsPrefix?: string | null;
   adMarkersEsamXml?: string | null;
   errorMessage?: string | null;
-  probeRaw?: unknown;
 }
 
 /** one quality-metrics file the browser should fetch+parse itself, already resolved to a
  * direct CloudFront URL. `format` is "json" for rescued packaging-mode data (plain fetch+parse,
- * no CSV parsing needed) or "csv" for native GA-mode data (needs `parseQualityMetricsCsv`). */
+ * no CSV parsing needed) or "csv" for native data with packaging OFF (needs `parseQualityMetricsCsv`). */
 export interface QualityMetricsFile {
-  metric: string; // e.g. "VMAF", "QVBR", "SHOT_CHANGE"
+  metric: string; // e.g. "VMAF", "QVBR"
   format: 'json' | 'csv';
   url: string;
 }
 
 export interface QualityMetricsRendition {
   name: string; // MediaConvert output name (rendition), e.g. "stream_video_1"
-  /** Real resolution (e.g. "1920x1080"), resolved from the delivered HLS master; null if unavailable. */
+  /** Real resolution (e.g. "1920x1080"), resolved from the delivered HLS multivariant playlist; null if unavailable. */
   resolution: string | null;
   files: QualityMetricsFile[];
 }
@@ -65,7 +77,7 @@ export interface QualityMetricsManifest {
   renditions: QualityMetricsRendition[];
 }
 
-/** One scrub-bar thumbnail JPEG from the thumbnailsProfile overlay's FRAME_CAPTURE output, already
+/** One scrub-bar thumbnail JPEG from the thumbnailsProfile feature flag's FRAME_CAPTURE output, already
  * resolved to a direct CloudFront URL. `key` is the bare filename (e.g. "frame.0000012.jpg"), sent
  * back verbatim to POST /assets/{guid}/poster to select it. */
 export interface ThumbnailFrame {
@@ -80,7 +92,7 @@ export interface ThumbnailsManifest {
 
 /** One rung's measured (actual) video-only bitrate, computed server-side from the delivered CMAF
  * `.cmfv` byte size / source duration. `index` is the MediaConvert rendition number (N in
- * `index_cmaf_video_N.cmfv`), N=0 highest — the same descending order the HLS master lists rungs in. */
+ * `index_cmaf_video_N.cmfv`), N=0 highest — the same descending order the HLS multivariant playlist lists rungs in. */
 export interface AbrActualBitrate {
   index: number;
   actualVideoBps: number;

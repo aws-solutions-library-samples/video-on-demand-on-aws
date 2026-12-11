@@ -7,169 +7,137 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Added
+## [7.3.0] - 2026-12-11
 
-- **Custom domain with a TLS 1.2 minimum.** New `domainName` + `certificateArn` context keys (`DOMAIN_NAME`,
-  `CERTIFICATE_ARN`; set both or neither, certificate in us-east-1) serve the distribution on your domain
-  with a `TLSv1.2_2021` minimum protocol version. The `AwsSolutions-CFR4` suppression now applies only on
-  the default `*.cloudfront.net` certificate. Unset, the template is unchanged.
-
-### Security
-
-- Service-role trust policies (MediaConvert, the four state machines, the EventBridge rule role) now carry
-  `aws:SourceAccount` / `aws:SourceArn` conditions against the cross-service confused-deputy problem.
-- CMS: the Cognito app client allows SRP only; `USER_PASSWORD_AUTH` is removed.
-- CMS: OAuth is disabled on the Cognito app client (`disableOAuth: true`). The CDK defaults had left the
-  implicit and code grants on with an `https://example.com` callback; unused today (no Hosted UI domain).
-- CMS: AWS X-Ray tracing is enabled on the API Gateway stage.
-- README: a non-production sample-code notice at the top and in Notices.
-- README: a Security section on public-by-default media delivery (recommends
-  [Secure Media Delivery at the Edge on AWS](https://docs.aws.amazon.com/solutions/secure-media-delivery-at-the-edge-on-aws/)
-  for token-protected playback) and the account-level controls the deployer owns.
-
-### Changed
-
-- **UHD tier encodes HEVC.** The UHD templates (`uhd.json` CMAF, `hvc1` sample entry; `uhd-ladder.json`
-  `packagingProfile` TS-HLS ladder) now use H.265 (Main profile, 8-bit, QVBR) instead of H.264. SD and HD
-  stay H.264. Players on devices without HEVC decode cannot play UHD-tier assets, and with
-  `packagingProfile=ON` the UHD HLS/TS output carries HEVC in MPEG-TS, which Apple's HLS authoring spec
-  does not allow (use the CMAF-HLS output on Apple devices).
-- **`scripts/configure.sh` usability.** Every prompt shows the saved value or the default (Enter keeps it);
-  Region, archive tier, price class and on/off settings are arrow-key menus (numbered when not on a
-  terminal or with `VOD_WIZARD_PLAIN=1`); input is validated before it is saved (email, stack name,
-  retention days, country codes, IPv4 CIDRs, WebACL ARN, CORS origins). New prompts for `ENABLE_SNS`,
-  `GEO_RESTRICTION`, `WAF_WEB_ACL_ARN` and `UPLOAD_CORS_ORIGINS`; the `ENABLE_SQS` prompt is removed (set
-  it in `.env`). It ends with a review screen and offers to run `scripts/deploy-wizard.sh`.
-- The wizard helpers are shared by both wizards in `scripts/lib/wizard.sh`, with a smoke test
-  (`scripts/lib/wizard.test.sh`).
-
-### Fixed
-
-- Re-uploading a source to the same key reused the earlier upload's ad markers and captions: the
-  Orchestrator applied any `<source>.esam.xml` / `<source>.vtt` it found, and the CMS never removed them
-  when a toggle was off. With `adMarkersProfile` or `captionsProfile` on, the Orchestrator now reads the
-  per-asset `<source>.json` first (`Read Asset Metadata`) and skips a sidecar whose flag is `false`
-  (`Captions Requested?` / `Ad Markers Requested?`); with no `.json` it still uses file presence. The CMS
-  now writes `<source>.json` on every single-file upload, so its toggles always apply.
-- `scripts/configure.sh`: a re-run that pressed Enter turned off optional stages that were on and cleared
-  their saved values; the prompt could show a different value from the one Enter kept; the example email
-  was accepted; optional values could not be cleared; an invalid choice wrote an empty `KEY=` line;
-  `.env` keys were moved to the end of the file, away from their comments; closed stdin looped forever.
-- Every S3 upload failed at Process (`ValidationException`: execution name longer than 80 characters).
-  Child executions were named `<Orchestrator execution name>-<stage>`, and EventBridge names the
-  Orchestrator execution `<event-id>_<uuid>` (73 characters). Children are now named
-  `<MD5 of the Orchestrator execution name>-<stage>` (at most 40 characters), still unique per run.
-- CMS re-drive failed at Ingest: child executions were named `<guid>-<stage>`, a name Step Functions
-  reserves for 90 days, so a re-run of the same guid hit `ExecutionAlreadyExists`. Children are now named
-  after the Orchestrator execution. The re-drive's `DeleteItem` is now conditional on
-  `workflowStatus = Error` (a concurrent re-drive gets 409), and if `StartExecution` then fails the cleared
-  record is written to the Lambda log.
-
-## [7.0.0] - Unreleased
-
-Version 7.0.0 is a clean-break rewrite of the solution as a native-integration core. There is no
-in-place upgrade path from 6.x; deploy 7.0.0 as a new stack.
+One repository now covers four feature levels (1 VOD Foundation, 2 VOD on AWS, 3 Feature flags,
+4 Extensions) plus the Operator CMS add-on, which you can deploy at any level. The README is a "choose and
+deploy your level" guide. Versions 7.1.0 and 7.2.0 were not published; their changes are included here.
 
 ### Added
 
-- **Native-integration core.** A parent **Orchestrator** AWS Step Functions state machine
-  (`{stack}-orchestrator`) runs three stage machines (Ingest, Process, Publish) as
-  `states:startExecution.sync:2` child executions, giving one execution ARN per asset. All four machines
-  use native service integrations; the synthesized core template contains **0
-  `AWS::Lambda::Function` resources**. New `OrchestratorStateMachineArn` output.
-- **CMAF (HLS + DASH) output.** A single MediaConvert `createJob.sync` job produces one single-file CMAF
-  output group (byte-range HLS + DASH manifests) with Automated ABR and QVBR. The `sd` / `hd` / `uhd` job
-  template is chosen per asset by an ASL `Choice` on the probed video height, with retry and backoff on
-  MediaConvert throttling.
-- **Native source probe** via `mediaconvert:probe` (replaces the MediaInfo Lambda and binary).
-- **Idempotent ingestion.** The Orchestrator derives a deterministic `guid`
-  (`States.Hash(key + S3 versionId, 'SHA-256')`) and creates the DynamoDB item with a conditional
-  `PutItem`, so a duplicate S3 event ends in a benign `Duplicate Skipped` state with no second encode. A
-  genuine re-upload (new version) still reprocesses. The `guid` is now a 64-character hex string.
-- **Persisted failure state.** A single centralized `Catch` writes `workflowStatus=Error` with
-  `errorStage` and `errorMessage` to the DynamoDB item and sends one failure notification.
-  `workflowStatus` is now `Ingest | Encoding | Complete | Error`; the item also records
-  `orchestratorExecutionArn`.
-- **CloudFront delivery with Origin Access Control (OAC)**, the managed CachingOptimized policy, CORS and
-  security-headers policies, Range GET support for byte-range CMAF playback, and optional
-  `geoRestriction`, `priceClass`, and `wafWebAclArn` inputs.
-- **Native source archiving** to Glacier or Deep Archive via S3 object tagging and a bucket lifecycle
-  rule (`archiveSource`).
-- **Configuration through CDK context**, validated at synth time (`email` required; `stackName`,
-  `enableSns`, `enableSqs`, `archiveSource`, `priceClass`, `geoRestriction`, `wafWebAclArn`,
-  `destinationRetentionDays`, plus the overlay keys below). Values can also be supplied in one
-  repo-root `.env` shared by every app (`VOD_ENV_FILE` selects another file). Helper scripts
-  `deployment/deploy.sh`, `scripts/configure.sh` and `scripts/deploy-wizard.sh` wrap the common deploy
-  paths.
-- **Modular repository.** npm workspaces: `source/core` (the core stack), the operator CMS under
-  `source/cms`, and `source/contract`, the shared cross-stack contract (SSM discovery keys and context
-  helpers) that companion stacks build on. The core stack and the CMS load optional extensions
-  (`source/core/extensions/<name>`, `source/cms/…/extensions/<name>`) through a neutral hook seam.
-- `/${stackName}/...` SSM Parameter Store parameters (table, source and destination buckets, CloudFront
-  domain, Orchestrator ARN) for discovery by companion stacks.
-- Observability: execution logging and X-Ray on every state machine, failure alarms, a CloudWatch
-  dashboard, and an EventBridge dead-letter queue.
-- **REMUX_ALL multi-format packaging overlay** (`packagingProfile=ON`, default off). Each tier encode
-  produces a TS-HLS Automated-ABR ladder (job1, written to a dedicated non-origin intermediate bucket;
-  templates `job-templates/{sd,hd,uhd}-ladder.json`). A second job (`package-drm.json`) uses
-  `VideoSelectorMode=REMUX_ALL` passthrough to repackage every ladder rendition, without re-encoding,
-  into HLS/TS, CMAF-HLS, and DASH under `<guid>/{hls,cmaf,dash}/`. The SNS success notification lists
-  every packaged playback URL.
-- **SCTE-35 ad-break markers via ESAM** (`adMarkersProfile=ON`, default off). The Orchestrator reads a
-  per-asset `<source>.esam.xml` sidecar and MediaConvert inserts SCTE-35 markers at the points it
-  specifies (HLS gets `AdMarkers`; verified to produce `#EXT-OATCLS-SCTE35` / `#EXT-X-CUE-OUT` in the
-  packaged HLS/TS manifest). A source with no sidecar encodes normally. DASH MPD `<EventStream>`
-  conditioning remains deferred. See `samples/ad-markers/scte35-esam-sample.xml`.
-- **Captions / subtitles overlay** (`captionsProfile=ON`, default off). A per-asset `<source>.vtt`
-  sidecar adds WebVTT tracks on HLS/CMAF and IMSC on DASH; a source with no sidecar encodes normally.
-  With packaging on, captions are generated on the REMUX_ALL job, because passthrough does not carry a
-  caption rendition through. See `samples/captions/`.
-- **Per-frame quality metrics overlay** (`perFrameMetrics=ON`, default off). MediaConvert writes
-  per-output VMAF, QVBR, and SHOT_CHANGE CSV reports; `qualityMetrics` and `qualityMetricsPrefix` are
-  recorded on the DynamoDB item.
-- **Thumbnails / poster overlay** (`thumbnailsProfile`, default **on**). A FRAME_CAPTURE output group
-  writes a poster and periodic thumbnails to `<guid>/thumbnails/`; `thumbnailsPrefix` and `posterUrl`
-  are recorded on the DynamoDB item. Set `thumbnailsProfile=OFF` to opt out.
-- **Operator web app** (`source/cms`, optional `<stackName>-cms` companion stack). A Cognito-authenticated
-  React + Cloudscape app with an authenticated API and CloudFront hosting: paginated asset catalog and
-  detail pages, integrated HLS / DASH / CMAF-HLS players (plus an ad-stitched SSAI stream when one is
-  published), adaptive bitrate ladder with measured per-rung bitrate,
-  per-frame quality-metric charts, SCTE-35 ad breaks, poster selection, self-service upload with
-  optional ESAM, caption, and metadata sidecars, and controlled re-drive of failed assets. It includes
-  an event-driven Lambda that copies packaging-mode quality-metrics reports to the destination bucket.
-  Because it is a separate stack, it does not affect the core 0-Lambda invariant.
-
-All overlays are applied in memory at synth time. With an overlay off, the synthesized core template is
-byte-identical, and the 0-Lambda invariant and the cdk-nag zero-findings gate hold with every overlay
-off or on.
+- **Level 1, VOD Foundation** (`deploymentMode=foundation`, `.env` `DEPLOYMENT_MODE`): one `<stack>-transcode`
+  state machine with no Lambda functions. It writes the same DynamoDB items, `<guid>/` layout and playback URLs as
+  level 2, so moving between levels 1 and 2 is an in-place deploy that keeps assets. New `TranscodeStateMachineArn` output.
+- At level 1, a level 2+ setting fails synth with `set DEPLOYMENT_MODE=full to enable <key>`.
+- SSM parameters at every level: `/<stack>/WorkflowStateMachineArn`, `/<stack>/DeploymentMode` and `/<stack>/Capabilities`.
+- Alarms on timed-out, throttled and aborted executions, and on the trigger dead-letter queue (after up to 2 hours of
+  EventBridge retries), all notifying the SNS topic.
+- A 30-day EventBridge archive of upload events; replaying an event only starts uploads that never ran.
+- CloudFront caches errors briefly: 1 s for 403 and 500, 10 s for 400, 405, 414, 502, 503 and 504.
+- `uploadSuffixAllowlist` (`UPLOAD_SUFFIX_ALLOWLIST`): start workflows only for video file suffixes. Always on at
+  level 1, opt-in at level 2.
+- Custom domain: `domainName` + `certificateArn` (`DOMAIN_NAME`, `CERTIFICATE_ARN`; set both, certificate in
+  us-east-1), served with a TLS 1.2 minimum.
+- Level-aware deploy tooling: `scripts/configure.sh` asks for the level first; `deployment/deploy.sh` adds
+  `--mode full|foundation`, `--yes` and `--waf-web-acl-arn`, and refuses a level change while executions run, the
+  trigger DLQ has messages, or (stepping down to level 1) level 2+ settings are on.
+- Operator CMS: `GET /api/config` returns `deploymentMode`, `level` and `capabilities`; the console shows only the
+  upload options and per-asset panels that apply, and adds Architecture and Workflow documentation pages.
+- `source/modules/waf/deploy.sh` options `--waf-only`, `--arn-file` and `--yes`; `docs/architecture.md` with the diagrams.
+- CI: a single `CI result` check to mark as required in branch protection; Dependabot also covers `source/modules`,
+  runs weekly and groups minor and patch updates; harden-runner bumped.
 
 ### Changed
 
-- Orchestration moved from a router Lambda and Lambda-per-step chain to the Orchestrator and three
-  stage machines. Stages no longer chain to each other; each ends failures in a `Fail` state that
-  propagates to the Orchestrator's single failure path, replacing per-stage failure notifications.
-- Runtime feature toggles (`archiveSource`, `enableSns`, `enableSqs`) are assembled into a single
-  `$.config` block by the Orchestrator's `Load Job Config` state and read from `$.config.*` by every
-  stage.
-- Publish success notifications (SNS/SQS) are best effort: a notification failure after the item is
-  `Complete` no longer fails the asset.
-- The S3 -> EventBridge -> Orchestrator rule filters object keys to exclude the per-asset sidecars
-  (`<source>.esam.xml`, `<source>.json`, and, with captions on, `<source>.vtt`), so uploading a sidecar
-  never starts its own workflow.
-- The solution is deployed with `cdk deploy` from a single CDK-synthesized template. CloudFormation
-  parameters and the hosted launch template are removed.
-- Runtime is Node.js 22 or later; Python is no longer required.
+- "Overlays" are now called "feature flags". Context keys, `.env` keys and resources are unchanged.
+- Thumbnails and poster are part of level 2 (on by default; `THUMBNAILS_PROFILE=OFF` opts out), not level 1.
+- State-machine log groups are retained through a level change or stack delete (they still expire after one year).
+- The UHD tier encodes H.265 (HEVC) instead of H.264; SD and HD stay H.264. Devices without HEVC decode cannot play
+  UHD assets, and with `packagingProfile=ON` Apple devices should use the CMAF-HLS output rather than HLS/TS.
+- Operator CMS works at every level: re-drive starts `/<stack>/WorkflowStateMachineArn`, so a level change needs no
+  CMS redeploy, except after toggling `PACKAGING_PROFILE` (or `PER_FRAME_METRICS` while packaging is on).
+- Operator CMS serves its API at `/api/*` on the CMS CloudFront distribution, so one WAF WebACL covers both.
+  `ApiUrl` is now `https://<cms-domain>/api`; the `execute-api` URL is the new `DirectApiUrl` output. Rerun
+  `source/cms/scripts/deploy-all.sh` to update.
+- Operator CMS reads its settings from the repo-root `.env` (`-c` overrides); `deploy-all.sh` takes its environment
+  from `CMS_ENVIRONMENT` and now defaults to `prod` (MFA required) instead of `dev`.
+- The CMS per-frame metrics copy Lambda deploys only when packaging and per-frame metrics are both on.
+- Core redeploys from the WAF module go through `deployment/deploy.sh`, so they get the build and the level checks.
+- `scripts/configure.sh` shows saved or default values, uses arrow-key menus (`VOD_WIZARD_PLAIN=1` for numbered),
+  validates input, adds `ENABLE_SNS`, `GEO_RESTRICTION`, `WAF_WEB_ACL_ARN` and `UPLOAD_CORS_ORIGINS` prompts, and
+  drops the `ENABLE_SQS` prompt (set it in `.env`).
 
 ### Removed
 
-- All solution-authored workflow Lambda functions and their source directories (input-validate,
-  mediainfo, dynamo, profiler, encode, output-validate, archive-source, media-package-assets,
-  sns-notification, sqs-publish, error-handler, step-functions, custom-resource).
-- AWS Elemental MediaPackage VOD packaging, replaced by MediaConvert CMAF output (and the optional
-  REMUX_ALL packaging overlay).
-- The MP4 output and the MediaInfo binary build step.
-- The stack-wide `tierOverride` context key. The quality tier is chosen per asset by probed video
-  height; per-asset ladder selection is planned as a future per-title encoding feature.
+- The v6 Solutions build pipeline (`deployment/build-s3-dist.sh`, `deployment/cdk-solution-helper/`,
+  `deployment/run-unit-tests.sh`); build and test with `npm run build && npm test` at the repo root.
+- Unused code and config, including the `MEDIACONVERT_ENDPOINT` substitution, CDK v1 feature flags in `cdk.json` and
+  `source/modules/.env.example`.
+- Operator CMS: `GET /api/config` no longer returns `cloudFrontDomain`, `sourceBucket` or `tableConfigured`, and v6
+  item fallbacks are gone.
+
+### Fixed
+
+- Every S3 upload failed at Process because a child execution name exceeded 80 characters.
+- CMS re-drive failed at Ingest with `ExecutionAlreadyExists`; a concurrent re-drive now gets a 409.
+- Re-uploading a source to the same key reused the earlier upload's ad markers and captions.
+- CMS: the page went blank on expanding *Per-frame quality metrics* in a tab opened before a CMS redeploy.
+- CMS: an unreachable API (often CORS on `localhost`) now explains how to allow it; an empty stack shows *No assets yet*.
+- CMS: extensions that add SSM discovery parameters no longer break the assets API.
+- `scripts/configure.sh`: pressing Enter on a re-run no longer turns off optional stages or clears saved values;
+  optional values can be cleared, and invalid choices and closed stdin are handled.
+
+### Security
+
+- aws-cdk-lib raised to 2.278.0 (the override in the root and `source/modules` `package.json` is now a caret range,
+  so Dependabot can move it); react-router-dom raised to 7.18.7; `source/modules/package-lock.json` regenerated with integrity hashes.
+- Service-role trust policies carry `aws:SourceAccount` / `aws:SourceArn` conditions (confused-deputy protection).
+- CMS: the Cognito app client allows SRP only and OAuth is disabled; X-Ray tracing is on for the API stage; the assets
+  Lambda no longer has `dynamodb:Scan` or `ssm:GetParameter`.
+- README: a non-production sample-code notice and a Security section on public-by-default media delivery, pointing to
+  [Secure Media Delivery at the Edge on AWS](https://docs.aws.amazon.com/solutions/secure-media-delivery-at-the-edge-on-aws/)
+  for token-protected playback.
+- CMS assets Lambda: quality-metric names must be plain identifiers before they are used in a regular expression,
+  and extension routes run only for an extension's own function-valued keys.
+- README: the per-frame metrics cost note no longer quotes an unsourced encode-time figure.
+
+## [7.0.0] - 2026-11-09
+
+Version 7.0.0 is a rewrite on native service integrations. There is no in-place upgrade from 6.x; deploy 7.0.0 as a
+new stack.
+
+### Added
+
+- An Orchestrator Step Functions state machine (`{stack}-orchestrator`) runs Ingest, Process and Publish as child
+  executions, one execution per asset, with no Lambda functions in the core stack. New `OrchestratorStateMachineArn` output.
+- CMAF (HLS + DASH) output from one MediaConvert job with Automated ABR and QVBR; the `sd`, `hd` or `uhd` template is
+  chosen per asset by probed video height. The source is probed with `mediaconvert:probe`.
+- Idempotent ingestion: a deterministic 64-character hex `guid` (object key + S3 version ID), so a duplicate S3 event
+  is not encoded twice; a new object version still reprocesses.
+- Failures are recorded on the DynamoDB item (`workflowStatus=Error`, `errorStage`, `errorMessage`) with one
+  notification. `workflowStatus` is `Ingest | Encoding | Complete | Error`; the item records `orchestratorExecutionArn`.
+- CloudFront delivery with Origin Access Control, CORS and security headers, Range GET support, and optional
+  `geoRestriction`, `priceClass` and `wafWebAclArn`.
+- Source archiving to Glacier or Deep Archive (`archiveSource`) with object tagging and a lifecycle rule.
+- Configuration through CDK context validated at synth (`email` required; `stackName`, `enableSns`, `enableSqs`,
+  `archiveSource`, `priceClass`, `geoRestriction`, `wafWebAclArn`, `destinationRetentionDays`) or a repo-root `.env`
+  (`VOD_ENV_FILE` selects another), with `deployment/deploy.sh`, `scripts/configure.sh` and `scripts/deploy-wizard.sh`.
+- npm workspaces (`source/core`, `source/cms`, `source/contract`) and an extension seam in the core stack and CMS.
+- SSM parameters under `/${stackName}/` (table, buckets, CloudFront domain, Orchestrator ARN) for companion stacks.
+- Execution logging and X-Ray on every state machine, failure alarms, a CloudWatch dashboard and an EventBridge DLQ.
+- Optional encoding features, configured by context key (called overlays until 7.3.0):
+  - `packagingProfile=ON`: repackages a TS-HLS ladder (REMUX_ALL, no re-encode) into HLS/TS, CMAF-HLS and DASH.
+  - `adMarkersProfile=ON`: SCTE-35 ad markers in HLS from a per-asset `<source>.esam.xml` ESAM sidecar (see `samples/ad-markers/`).
+  - `captionsProfile=ON`: WebVTT (HLS, CMAF) and IMSC (DASH) from a per-asset `<source>.vtt` sidecar (see `samples/captions/`).
+  - `perFrameMetrics=ON`: per-output VMAF, QVBR and SHOT_CHANGE CSV reports.
+  - `thumbnailsProfile` (on by default): a poster and periodic thumbnails under `<guid>/thumbnails/`.
+- Operator CMS (`source/cms`, optional `<stackName>-cms` stack): a Cognito-authenticated web app to browse and play
+  assets (HLS, DASH, CMAF-HLS), view ABR ladders, quality metrics and ad breaks, pick posters, upload with sidecars and
+  re-drive failed assets.
+
+### Changed
+
+- Stages no longer chain or notify on failure individually; failures go to the Orchestrator's single failure path.
+- Publish success notifications (SNS, SQS) are best effort and no longer fail a `Complete` asset.
+- Uploading a sidecar (`<source>.esam.xml`, `<source>.json`, `<source>.vtt`) does not start a workflow.
+- Deploy with `cdk deploy`; CloudFormation parameters and the hosted launch template are removed.
+- Requires Node.js 22 or later; Python is no longer required.
+
+### Removed
+
+- All solution workflow Lambda functions, the MediaInfo binary build step and the MP4 output.
+- AWS Elemental MediaPackage VOD packaging, replaced by MediaConvert CMAF output.
+- The stack-wide `tierOverride` context key. The quality tier is chosen per asset by probed video height.
 
 ## [6.1.18] - 2026-06-02
 
@@ -358,7 +326,7 @@ off or on.
 - Added new input file types wmv, mkv, m3u8, mpeg, webm, and h264.
 - Now allowing uppercase input file types to run the end to end video encoding workflow.
 - Added the MXF and mxf file types. Closes this request <https://github.com/aws-solutions/video-on-demand-on-aws/issues/124>
-- Additional headers added to Amazon CloudFront distribution attached to destination bucket for the out/* prefix. This will allow easier playback of content on modern browsers. Additional headers whitelisted are Origin, Access-Control-Allow-Origin, Access-Control-Request-Method, and Access-Control-Request-Headers.
+- Additional headers added to Amazon CloudFront distribution attached to destination bucket for the out/* prefix. This will allow easier playback of content on modern browsers. Additional headers allowed are Origin, Access-Control-Allow-Origin, Access-Control-Request-Method, and Access-Control-Request-Headers.
 - Additional methods added to Amazon CloudFront distribution for destination bucket. Head and options added.
 
 ### Changed

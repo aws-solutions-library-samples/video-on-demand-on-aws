@@ -10,8 +10,8 @@ export interface StreamUrls {
   hlsUrl?: string;
   dashUrl?: string;
   cmafUrl?: string;
-  /** true = REMUX_ALL packaging layout (per-format under /hls,/cmaf,/dash); false = GA single-CMAF. */
-  overlay: boolean;
+  /** true = REMUX_ALL packaging layout (per-format under /hls,/cmaf,/dash); false = default (packaging OFF) single CMAF. */
+  packaged: boolean;
 }
 
 /**
@@ -22,7 +22,7 @@ export interface StreamUrls {
 export function deriveStreamUrls(asset: Pick<Asset, 'hlsUrl' | 'dashUrl'>): StreamUrls {
   const hlsUrl = asset.hlsUrl ?? undefined;
   const dashUrl = asset.dashUrl ?? undefined;
-  const overlay = !!hlsUrl && /\/hls\/index\.m3u8$/.test(hlsUrl);
-  const cmafUrl = overlay && hlsUrl ? hlsUrl.replace(/\/hls\/index\.m3u8$/, '/cmaf/index.m3u8') : undefined;
-  return { hlsUrl, dashUrl, cmafUrl, overlay };
+  const packaged = !!hlsUrl && /\/hls\/index\.m3u8$/.test(hlsUrl);
+  const cmafUrl = packaged && hlsUrl ? hlsUrl.replace(/\/hls\/index\.m3u8$/, '/cmaf/index.m3u8') : undefined;
+  return { hlsUrl, dashUrl, cmafUrl, packaged };
 }

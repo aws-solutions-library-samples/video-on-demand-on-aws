@@ -4,8 +4,8 @@
  */
 
 /**
- * Unit tests for the ASL loader/transform (`lib/asl.ts`): the GA sd/hd/uhd splice must be preserved
- * byte-for-byte when the packaging overlay is OFF, and the two-job REMUX_ALL packaging states (job1
+ * Unit tests for the ASL loader/transform (`lib/asl.ts`): the default sd/hd/uhd splice must be preserved
+ * byte-for-byte when the packaging feature flag is OFF, and the two-job REMUX_ALL packaging states (job1
  * TS-HLS ladder + job2 three-format packaging) must be injected in memory (never on disk) when ON.
  * Also guards `buildJobSettings` backward-compat.
  */
@@ -17,7 +17,7 @@ function ctx(values: Record<string, unknown>): VodContext {
   const reader: ContextReader = { tryGetContext: (k: string) => values[k] };
   return parseVodContext(reader);
 }
-// Explicit thumbnailsProfile: 'OFF' — thumbnails default flipped to ON; OFF here means "pure GA core,
+// Explicit thumbnailsProfile: 'OFF' — thumbnails default flipped to ON; OFF here means "pure default core,
 // nothing on" for the many describe blocks below that use this as their byte-identical baseline.
 const OFF = ctx({ email: 'ci@example.com', thumbnailsProfile: 'OFF' });
 const ON_CLEAR = ctx({ email: 'ci@example.com', packagingProfile: 'ON' });
@@ -49,7 +49,7 @@ const videoOutput = (group: JsonObject): JsonObject =>
     ((o.VideoDescription as JsonObject | undefined)?.CodecSettings as JsonObject | undefined)?.Codec !== undefined,
   ) as JsonObject;
 
-describe('buildJobSettings — backward compatibility (default opts reproduce the GA single-job splice)', () => {
+describe('buildJobSettings — backward compatibility (default opts reproduce the default single-job splice)', () => {
   test('sd tier: FileInput.$ = $.fileUri and Destination.$ writes the destination bucket /index', () => {
     const s = buildJobSettings('sd');
     expect((s.Inputs as JsonObject[])[0]['FileInput.$']).toBe('$.fileUri');
@@ -89,7 +89,7 @@ describe('composeProcessAsl — OFF (default synth is byte-identical)', () => {
     }
   });
 
-  test('Build Playback URLs carries a GA outputsSummary (single HLS + DASH, no per-format split)', () => {
+  test('Build Playback URLs carries a default outputsSummary (single HLS + DASH, no per-format split)', () => {
     const summary = ((states['Build Playback URLs'] as JsonObject).Parameters as JsonObject)['outputsSummary.$'] as string;
     expect(summary).toContain('/index.m3u8');
     expect(summary).toContain('/index.mpd');
@@ -106,13 +106,13 @@ describe('composeProcessAsl — OFF (default synth is byte-identical)', () => {
   });
 });
 
-describe('composeProcessAsl — ON (two-job three-format packaging overlay)', () => {
+describe('composeProcessAsl — ON (two-job three-format packaging feature flag)', () => {
   const states = composeProcessAsl(ON_CLEAR).States as JsonObject;
 
   test('keeps the normal Choose Tier routing (no always-true packaging arm, no Tier Package/Encode Ladder)', () => {
     const choices = (states['Choose Tier'] as JsonObject).Choices as JsonObject[];
     expect(choices.some((c) => c.Next === 'Tier Package')).toBe(false);
-    expect(choices[0].Variable).toBe('$.videoHeight'); // GA height routing (no override arms)
+    expect(choices[0].Variable).toBe('$.videoHeight'); // default height routing (no override arms)
     expect(states['Tier Package']).toBeUndefined();
     expect(states['Encode Ladder']).toBeUndefined();
   });
@@ -133,7 +133,7 @@ describe('composeProcessAsl — ON (two-job three-format packaging overlay)', ()
     }
   });
 
-  test('Package DRM (job2) reads job1 master and emits 3 groups under per-format sub-paths', () => {
+  test('Package DRM (job2) reads job1 multivariant playlist and emits 3 groups under per-format sub-paths', () => {
     const pkg = states['Package DRM'] as JsonObject;
     expect(pkg.ResultPath).toBe('$.jobOutput');
     expect(pkg.Next).toBe('Build Playback URLs');
@@ -176,7 +176,7 @@ describe('composeProcessAsl — ON (two-job three-format packaging overlay)', ()
     expect(summary).toContain('/cmaf/index.m3u8'); // CMAF-HLS
     expect(summary).toContain('/dash/index.mpd'); // DASH
     expect(summary).toContain('${INTERMEDIATE_BUCKET}'); // job1 mezzanine bucket
-    expect(summary).toContain('/stream.m3u8'); // job1 TS-HLS master
+    expect(summary).toContain('/stream.m3u8'); // job1 TS-HLS multivariant playlist
   });
 
   test('every format ships clear: no Encryption on any group, and the summary labels HLS/TS "clear"', () => {
@@ -190,7 +190,7 @@ describe('composeProcessAsl — ON (two-job three-format packaging overlay)', ()
 });
 
 describe('buildJobSettings — ESAM ad markers', () => {
-  test('esam on the GA CMAF tier: root Esam block + CMAF video output Scte35Esam=INSERT/Source=NONE', () => {
+  test('esam on the default CMAF tier: root Esam block + CMAF video output Scte35Esam=INSERT/Source=NONE', () => {
     const s = buildJobSettings('hd', { esam: { sccXmlRef: '$.config.esam.esamXml' } });
     const esam = s.Esam as JsonObject;
     expect(esam.ResponseSignalPreroll).toBe(0);
@@ -270,7 +270,7 @@ describe('composeProcessAsl — ON ad markers (JSONata variant lookup, no Choice
     expect(encode.Next).toBe('Build Playback URLs');
   });
 
-  test('overlay (packaging ON): Encode SD (job1) and Package DRM (job2) both convert in place — no clones', () => {
+  test('feature flag (packaging ON): Encode SD (job1) and Package DRM (job2) both convert in place — no clones', () => {
     const states = composeProcessAsl(ADM_PKG).States as JsonObject;
     expect(states['Package DRM (Ad Markers)']).toBeUndefined();
     expect(states['Choose Tier (Ad Markers)']).toBeUndefined();
@@ -308,7 +308,7 @@ describe('composeProcessAsl — per-frame quality metrics (perFrameMetrics)', ()
     expect(JSON.stringify(states)).not.toContain('PerFrameMetrics');
   });
 
-  test('ON (GA CMAF): PerFrameMetrics set on each tier video output; audio output untouched', () => {
+  test('ON (default CMAF): PerFrameMetrics set on each tier video output; audio output untouched', () => {
     const states = composeProcessAsl(PFM).States as JsonObject;
     for (const state of ['Encode SD', 'Encode HD', 'Encode UHD']) {
       const cmaf = groupByName(settingsOf(states, state), 'CMAF');
@@ -330,7 +330,7 @@ describe('composeProcessAsl — per-frame quality metrics (perFrameMetrics)', ()
   test('ON + ad-markers: the "esam" variant embedded in the single Encode SD lookup also carries metrics', () => {
     // composeProcessAsl(PFM_ADM) collapses to ONE Encode SD Task with a JSONata variant lookup (see the
     // 'ON ad markers' describe block above), so its embedded "esam" variant is checked directly here via
-    // the same buildJobSettings(..., { jsonata: true, ... }) call applyCaptionsAndAdMarkersOverlays makes.
+    // the same buildJobSettings(..., { jsonata: true, ... }) call applyCaptionsAndAdMarkersFeatureFlags makes.
     const s = buildJobSettings('sd', { jsonata: true, perFrameMetrics: true, esam: { sccXmlRef: '$.config.esam.esamXml' } });
     const cmaf = groupByName(s, 'CMAF');
     expect(videoCodecSettings(cmaf).PerFrameMetrics).toEqual(EXPECTED_METRICS);
@@ -350,7 +350,7 @@ describe('composeProcessAsl — per-frame quality metrics (perFrameMetrics)', ()
     expect(JSON.stringify(states['Build Playback URLs'])).not.toContain('qualityMetricsPrefix');
   });
 
-  test('ON (GA): Record Job persists qualityMetrics + a destination-bucket report prefix', () => {
+  test('ON (default): Record Job persists qualityMetrics + a destination-bucket report prefix', () => {
     const states = composeProcessAsl(PFM).States as JsonObject;
     expect(recordJobExpr(states)).toContain('qualityMetrics = :qm, qualityMetricsPrefix = :qmp');
     const values = ((states['Record Job'] as JsonObject).Parameters as JsonObject)
@@ -389,7 +389,7 @@ describe('composeProcessAsl — thumbnails/poster (thumbnailsProfile)', () => {
     expect(recordJobExpr(states)).toContain('posterUrl');
   });
 
-  test('ON (GA CMAF): a FRAME_CAPTURE FILE group is appended to each tier encode, targeting the destination bucket', () => {
+  test('ON (default CMAF): a FRAME_CAPTURE FILE group is appended to each tier encode, targeting the destination bucket', () => {
     const states = composeProcessAsl(THUMB).States as JsonObject;
     for (const state of ['Encode SD', 'Encode HD', 'Encode UHD']) {
       const g = frameCaptureGroup(settingsOf(states, state)) as JsonObject;
@@ -416,7 +416,7 @@ describe('composeProcessAsl — thumbnails/poster (thumbnailsProfile)', () => {
   test('ON + ad-markers: the "esam" variant embedded in the single Encode SD lookup still gets thumbnails', () => {
     // Mirrors the perFrameMetrics+ad-markers test above: composeProcessAsl(THUMB_ADM) collapses to ONE
     // Encode SD Task, so the embedded "esam" variant is checked directly via the same
-    // buildJobSettings(..., { jsonata: true, ... }) call applyCaptionsAndAdMarkersOverlays makes.
+    // buildJobSettings(..., { jsonata: true, ... }) call applyCaptionsAndAdMarkersFeatureFlags makes.
     const s = buildJobSettings('sd', { jsonata: true, thumbnails: true, esam: { sccXmlRef: '$.config.esam.esamXml' } });
     const g = frameCaptureGroup(s) as JsonObject;
     expect(g).toBeDefined();
@@ -451,7 +451,7 @@ describe('composeOrchestratorAsl', () => {
     const states = composeOrchestratorAsl(PFM).States as JsonObject;
     const params = (states['Load Job Config'] as JsonObject).Parameters as JsonObject;
     expect(params.perFrameMetrics).toBe('${PER_FRAME_METRICS}');
-    // perFrameMetrics alone must not pull in the ad-markers overlay.
+    // perFrameMetrics alone must not pull in the ad-markers feature flag.
     expect(states['Read ESAM Sidecar']).toBeUndefined();
     expect((states['Load Job Config'] as JsonObject).Next).toBe('Record Started');
   });

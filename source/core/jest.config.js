@@ -11,7 +11,7 @@ module.exports = {
   // Installed extensions (lib/extensions.ts) carry their own tests under extensions/<name>/test.
   roots: ['<rootDir>/test', ...(fs.existsSync(path.join(__dirname, 'extensions')) ? ['<rootDir>/extensions'] : [])],
   testMatch: ['**/*.test.ts'],
-  // Resolve TypeScript sources before any compiled .js left beside them by `tsc`.
+  // The build only type-checks (tsconfig noEmit), so tests and cdk always run the .ts sources.
   moduleFileExtensions: ['ts', 'js', 'json'],
   transform: {
     '^.+\\.tsx?$': 'ts-jest'

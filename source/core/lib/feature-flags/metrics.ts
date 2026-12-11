@@ -11,7 +11,7 @@
  *  and limitations under the License.                                                                                *
  *********************************************************************************************************************/
 
-/** Per-frame quality metrics overlay (`perFrameMetrics=ON`): the job-settings splice + the DynamoDB record. */
+/** Per-frame quality metrics feature flag (`perFrameMetrics=ON`): the job-settings splice + the DynamoDB record. */
 
 import { VodContext } from '../context';
 import { JsonObject } from './types';
@@ -56,7 +56,7 @@ export function applyPerFrameMetricsToGroup(group: JsonObject): void {
  * which MediaConvert wrote the CSV reports) to `Record Job`, deriving the prefix in `Build Playback URLs`.
  *
  * The CSVs land next to the encode outputs: the intermediate bucket (packaging ON, ladder job1) or the
- * destination bucket (GA CMAF). The operator console reads these two attributes (it never touches S3) to
+ * destination bucket (default CMAF). The operator console reads these two attributes (it never touches S3) to
  * show a "Quality metrics" section per asset. Only encode jobs emit metrics, so nothing extra is needed on
  * the REMUX_ALL passthrough job2. `process.asl.json` on disk is never edited.
  */

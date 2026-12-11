@@ -11,13 +11,13 @@
  *  and limitations under the License.                                                                                *
  *********************************************************************************************************************/
 
-/** Thumbnails/poster overlay (`thumbnailsProfile`, default ON): the FRAME_CAPTURE group + the DynamoDB record. */
+/** Thumbnails/poster feature flag (`thumbnailsProfile`, default ON): the FRAME_CAPTURE group + the DynamoDB record. */
 
 import { sentinelForDestination } from './jsonata';
 import { JsonObject } from './types';
 
 /**
- * FRAME_CAPTURE defaults for the thumbnails/poster overlay: one JPEG every 5s (1/5 fps), capped at 500
+ * FRAME_CAPTURE defaults for the thumbnails/poster feature flag: one JPEG every 5s (1/5 fps), capped at 500
  * captures, 640px wide (aspect preserved), quality 80. The first capture is the poster. Tune here.
  */
 export const FRAME_CAPTURE_DEFAULTS = {

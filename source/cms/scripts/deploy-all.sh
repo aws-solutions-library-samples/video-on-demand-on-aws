@@ -2,7 +2,7 @@
 #
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved. Apache-2.0.
 #
-# One-shot deploy for the operator web app (the "cms" module). It is a SINGLE stack named
+# One-shot deploy for the Operator CMS add-on. It is a SINGLE stack named
 # `<vodStackName>-cms` (e.g. VideoOnDemand-cms) that owns Cognito + the authenticated API +
 # CloudFront/S3 hosting. Steps:
 #   1) deploy the cms stack
@@ -10,7 +10,7 @@
 #   3) `vite build`, `aws s3 sync` the built SPA to the site bucket, invalidate CloudFront
 #
 # Prereqs: AWS creds in the environment, CDK bootstrapped in the target account
-# (`npx cdk bootstrap`), Node 20+. The VOD stack must already be deployed (this reads its
+# (`npx cdk bootstrap`), Node.js 22+. The VOD stack must already be deployed (this reads its
 # /<vodStackName>/ SSM discovery params).
 #
 # Usage: scripts/deploy-all.sh [appName] [environment] [region] [vodStackName]
@@ -22,7 +22,7 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)/deployment/lib/en
 load_env_file "$(deploy_env_file "$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)")"
 
 APP_NAME="${1:-${APP_NAME:-vod-cms}}"
-ENVIRONMENT="${2:-${ENVIRONMENT:-dev}}"
+ENVIRONMENT="${2:-${CMS_ENVIRONMENT:-prod}}"
 REGION="${3:-${AWS_REGION:-${CDK_DEFAULT_REGION:-us-east-1}}}"
 VOD_STACK_NAME="${4:-${VOD_STACK_NAME:-${STACK_NAME:-VideoOnDemand}}}"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -31,14 +31,11 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # stack deploys to the wrong region.
 export CDK_DEFAULT_REGION="$REGION" AWS_REGION="$REGION" AWS_DEFAULT_REGION="$REGION"
 CTX=(-c "appName=${APP_NAME}" -c "environment=${ENVIRONMENT}" -c "vodStackName=${VOD_STACK_NAME}")
-# Must match the core stack: ON creates the quality-metrics rescue Lambda that copies per-frame metrics
-# out of the 1-day intermediate bucket.
-CTX+=(-c "packagingProfile=${PACKAGING_PROFILE:-OFF}")
-# Extensions enabled in .env VOD_EXTENSIONS (comma-separated; must be installed under backend/extensions/).
-# Each may add its own deploy-time context from the same .env: its optional deploy-context.sh appends to CTX.
+# bin/cms.ts reads every other setting from the same .env (PACKAGING_PROFILE, PER_FRAME_METRICS, CMS_MFA,
+# CMS_ALLOW_LOCALHOST, VOD_EXTENSIONS and each extension's own keys). An installed extension that needs more
+# deploy-time context than its .env keys appends it to CTX from its optional deploy-context.sh.
 VOD_EXTENSIONS="$(printf '%s' "${VOD_EXTENSIONS:-}" | tr -d '[:space:]')"
 if [ -n "$VOD_EXTENSIONS" ]; then
-  CTX+=(-c "vodExtensions=${VOD_EXTENSIONS}")
   IFS=',' read -r -a EXT_IDS <<< "$VOD_EXTENSIONS"
   for ext_id in "${EXT_IDS[@]}"; do
     ext_ctx="$ROOT/backend/extensions/$ext_id/deploy-context.sh"
@@ -85,7 +82,14 @@ echo "    wrote $ROOT/frontend/.env"
 
 echo "==> [2/2] Building + publishing the frontend to s3://${SITE_BUCKET} ..."
 ( cd "$ROOT/frontend" && npm run build )
-aws s3 sync "$ROOT/frontend/dist" "s3://${SITE_BUCKET}" --delete --region "$REGION"
+# Cache headers: Vite's content-hashed bundles (assets/) never change under a given name, so browsers may
+# keep them forever; index.html (and the other unhashed files) must revalidate on every load, or a browser
+# holding an old index.html requests chunk names the --delete below has removed (blank page on lazy load).
+# Order: new bundles first, then the HTML that references them, then prune the previous build's files.
+DIST="$ROOT/frontend/dist"
+aws s3 sync "$DIST/assets" "s3://${SITE_BUCKET}/assets" --cache-control "public, max-age=31536000, immutable" --region "$REGION"
+aws s3 sync "$DIST" "s3://${SITE_BUCKET}" --exclude "assets/*" --cache-control "no-cache" --region "$REGION"
+aws s3 sync "$DIST" "s3://${SITE_BUCKET}" --delete --size-only --region "$REGION"
 aws cloudfront create-invalidation --distribution-id "$DIST_ID" --paths "/*" >/dev/null
 echo "    published; CloudFront invalidation created."
 

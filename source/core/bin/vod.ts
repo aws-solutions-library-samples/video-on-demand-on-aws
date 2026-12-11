@@ -13,7 +13,7 @@
  *********************************************************************************************************************/
 
 /**
- * CDK app entrypoint for the VOD v7.0.0 stack.
+ * CDK app entrypoint for the VOD core stack.
  *
  * Reads + validates the deploy-time context (so `stackName` can be applied as the physical stack
  * name and so an invalid context fails synth fast), instantiates the {@link VideoOnDemand} stack
@@ -46,11 +46,13 @@ if (!process.env.overrideWarningsEnabled) process.env.overrideWarningsEnabled = 
 
 const app = new cdk.App();
 
-// Validate context up front; `stackName` (optional) becomes the physical CloudFormation stack name.
-// `withEnvFallback` sources any unset context key from the matching UPPER_SNAKE `.env` var.
+// Validate context once, up front; `stackName` (optional) becomes the physical CloudFormation stack name, and
+// the stack reuses the parsed context. `withEnvFallback` sources any unset context key from the matching
+// UPPER_SNAKE `.env` var.
 const context = parseVodContext(withEnvFallback(app.node));
 
 new VideoOnDemand(app, 'VideoOnDemand', { // NOSONAR
+  context,
   stackName: context.stackName,
   synthesizer: new DefaultStackSynthesizer({
     generateBootstrapVersionRule: false,
